@@ -28,7 +28,7 @@ new/back/restock/low/price (`WATCH_KINDS`).
 ### 2. Store query — done (v0.4.0)
 
 Done as `s` (see the README), plus paints, gear, add-ons, game packages and
-packs, `s 打折` and `s 新`. Not done: "did you mean" (upstream uses difflib
+packs, `dc` (discounts) and `nw` (new). Not done: "did you mean" (upstream uses difflib
 on whole names and single words; Go would need a small edit-distance
 function).
 
