@@ -17,19 +17,69 @@ import (
 )
 
 // The store query answers from what the last read saw: it never asks RSI.
+// Every command is two letters (plain ASCII, quick to type on a phone):
 //
-//	s               counts, special editions, sales, ships by role
-//	s 战斗           one role's ships, by price
-//	s 涂装 [词]      one category (a long one only its sales and news
-//	                unless filtered)
-//	s 打折 [分类]    what is discounted
-//	s 新             what came in during the last two weeks
-//	s galaxy        everything whose name has these words, also what left
+//	s [词]           overview; with words, a search of every category
+//	sh gp pk pt gr ad [词]   one category (a long one, unfiltered, only its
+//	                 sales, limited and new listings)
+//	cb tr mr ex in su gd rc st [词]   one role's ships
+//	dc [分类] [词]    what is discounted
+//	nw               what came in during the last two weeks
 
-// Commands is the store query.
+// Commands are the store query's.
 func (m *Module) Commands() []bot.Command {
-	return []bot.Command{{Name: "store", Aliases: []string{"s"},
-		Help: "在卖什么（s 战斗 / s 涂装 / s 打折 / s 新 / s galaxy）", Run: m.cmdStore}}
+	cmds := []bot.Command{{Name: "store", Aliases: []string{"s"}, Help: "商店总览；s <名字> 搜索；下面的分类和用途后面都可加词筛选",
+		Run: m.answer(func(v view, args []string) message.Message {
+			if len(args) == 0 {
+				return v.overview()
+			}
+			return v.search(strings.Join(args, " "))
+		})}}
+	for _, c := range categories {
+		cmds = append(cmds, bot.Command{Name: c.key, Aliases: []string{c.code}, Help: c.icon + " " + c.label,
+			Run: m.answer(func(v view, args []string) message.Message { return v.category(c, strings.Join(args, " ")) })})
+	}
+	for _, r := range roles {
+		if r.code == "" {
+			continue
+		}
+		cmds = append(cmds, bot.Command{Name: r.key, Aliases: []string{r.code}, Help: r.icon + " " + r.label,
+			Run: m.answer(func(v view, args []string) message.Message { return v.role(r.key, strings.Join(args, " ")) })})
+	}
+	return append(cmds,
+		bot.Command{Name: "discount", Aliases: []string{"dc"}, Help: "🔥 打折（dc gr：只看装备）",
+			Run: m.answer(func(v view, args []string) message.Message {
+				only := ""
+				if len(args) > 0 {
+					if c, ok := categoryCode(args[0]); ok {
+						only, args = c.key, args[1:]
+					}
+				}
+				return v.sale(only, strings.Join(args, " "))
+			})},
+		bot.Command{Name: "new", Aliases: []string{"nw"}, Help: "🆕 最近两周上架",
+			Run: m.answer(func(v view, _ []string) message.Message { return v.recent() })},
+	)
+}
+
+// answer runs a query on a snapshot of the state.
+func (m *Module) answer(f func(v view, args []string) message.Message) func(context.Context, bot.Request) (message.Message, error) {
+	return func(_ context.Context, req bot.Request) (message.Message, error) {
+		v := m.view()
+		if v.lastOK.IsZero() {
+			return message.Message{Icon: "⏳", After: "还没读过商店，过一会儿再问"}, nil
+		}
+		return f(v, req.Args), nil
+	}
+}
+
+func categoryCode(w string) (category, bool) {
+	for _, c := range categories {
+		if strings.EqualFold(w, c.code) {
+			return c, true
+		}
+	}
+	return category{}, false
 }
 
 const (
@@ -37,11 +87,6 @@ const (
 	msgMax    = 50 // listings in one message, all its sections together
 	searchMax = 8  // listings per category in a search
 	recent    = 14 * 24 * time.Hour
-)
-
-var (
-	saleWords = []string{"打折", "折扣", "sale", "discount"}
-	newWords  = []string{"新", "新上架", "new"}
 )
 
 // view is a copy of what the query needs, taken under the lock.
@@ -76,47 +121,20 @@ func byPrice(a, b Ship) int {
 	return cmp.Or(cmp.Compare(a.Price, b.Price), strings.Compare(a.Name, b.Name), strings.Compare(a.ID, b.ID))
 }
 
-func (m *Module) cmdStore(_ context.Context, req bot.Request) (message.Message, error) {
-	v := m.view()
-	if v.lastOK.IsZero() {
-		return message.Message{Icon: "⏳", After: "还没读过商店，过一会儿再问"}, nil
+// filtered keeps the listings whose name, ship or maker has every word.
+func (v view) filtered(ss []Ship, filter string) []Ship {
+	words := strings.Fields(norm(filter))
+	if len(words) == 0 {
+		return ss
 	}
-	if len(req.Args) == 0 {
-		return v.overview(), nil
-	}
-	first, rest := strings.ToLower(req.Args[0]), strings.Join(req.Args[1:], " ")
-	switch {
-	case slices.Contains(saleWords, first):
-		c, _ := categoryWord(strings.ToLower(rest))
-		return v.sale(c.key), nil
-	case slices.Contains(newWords, first) && rest == "":
-		return v.recent(), nil
-	}
-	if c, ok := categoryWord(first); ok {
-		return v.category(c, rest), nil
-	}
-	if key, ok := roleKey(strings.ToLower(strings.Join(req.Args, " "))); ok {
-		return v.role(key), nil
-	}
-	return v.search(strings.Join(req.Args, " ")), nil
-}
-
-func categoryWord(w string) (category, bool) {
-	for _, c := range categories {
-		if slices.Contains(c.words, w) {
-			return c, true
+	var out []Ship
+	for _, s := range ss {
+		h, _ := v.hull(s.Item)
+		if matches(words, s.Name, h.Name, h.Maker, h.MakerName) {
+			out = append(out, s)
 		}
 	}
-	return category{}, false
-}
-
-func roleKey(q string) (string, bool) {
-	for _, r := range roles {
-		if q == r.label || q == r.key || slices.Contains(r.types, q) {
-			return r.key, true
-		}
-	}
-	return "", false
+	return out
 }
 
 // hull is the listing's Ship Matrix entry.
@@ -183,7 +201,7 @@ func (v view) overview() message.Message {
 	m := v.head("🛒", "RSI 商店", fmt.Sprintf("：%d 个在售（%s）", len(v.listed), v.age()))
 	var out, counts []string
 	for i, c := range categories {
-		counts = append(counts, fmt.Sprintf("%s %s %d", c.icon, c.label, len(v.in(c.key))))
+		counts = append(counts, fmt.Sprintf("%s %s %s %d", c.icon, c.code, c.label, len(v.in(c.key))))
 		if i%3 == 2 || i == len(categories)-1 {
 			out = append(out, strings.Join(counts, " · "))
 			counts = nil
@@ -207,7 +225,7 @@ func (v view) overview() message.Message {
 		out = append(out, v.roleLines()...)
 	}
 	m.Pre = strings.Join(out, "\n")
-	m.Note = joinNote(m.Note, "💡 s 战斗 · s 涂装 · s 打折 · s 新 · s galaxy")
+	m.Note = joinNote(m.Note, "💡 发前面的两字母简写看一类（如 cb、pt），dc 打折，nw 新上架，s <名字> 搜索")
 	return m
 }
 
@@ -241,7 +259,11 @@ func (v view) roleLines() []string {
 		if len(group) == 0 {
 			continue
 		}
-		cur = append(cur, fmt.Sprintf("%s %s %d %s", r.icon, r.label, len(group), priceRange(group)))
+		head := r.icon + " " + r.label
+		if r.code != "" {
+			head = r.icon + " " + r.code + " " + r.label
+		}
+		cur = append(cur, fmt.Sprintf("%s %d %s", head, len(group), priceRange(group)))
 		if len(cur) == 3 {
 			out = append(out, strings.Join(cur, " · "))
 			cur = nil
@@ -275,14 +297,17 @@ func priceRange(ss []Ship) string {
 }
 
 // role lists one role's ships by price, with maker and size.
-func (v view) role(key string) message.Message {
+func (v view) role(key, filter string) message.Message {
 	label := roleLabel(key)
 	if v.cat == nil {
-		return message.Message{Icon: "⏳", After: "还没有 Ship Matrix 的分类（每天读一次），先发 s 飞船 看价格表"}
+		return message.Message{Icon: "⏳", After: "还没有 Ship Matrix 的分类（每天读一次），先发 sh 看价格表"}
 	}
-	group := v.ofRole(key)
+	group := v.filtered(v.ofRole(key), filter)
+	if filter != "" {
+		label += "「" + filter + "」"
+	}
 	if len(group) == 0 {
-		return message.Message{Icon: "🛒", After: "现在没有在售的" + label + "船"}
+		return message.Message{Icon: roleIcon(key), After: label + "：没有在售的"}
 	}
 	m := v.head(roleIcon(key), label, fmt.Sprintf("：%d 个在售，%s（%s）", len(group), priceRange(group), v.age()))
 	m.Pre = strings.Join(v.capped(group, msgMax, true), "\n")
@@ -292,18 +317,7 @@ func (v view) role(key string) message.Message {
 // category lists one category by price; a long one unfiltered shows its
 // sales, limited and new listings and asks for a filter.
 func (v view) category(c category, filter string) message.Message {
-	all := v.in(c.key)
-	ss := all
-	words := strings.Fields(norm(filter))
-	if len(words) > 0 {
-		ss = nil
-		for _, s := range all {
-			h, _ := v.hull(s.Item)
-			if matches(words, s.Name, h.Name, h.Maker, h.MakerName) {
-				ss = append(ss, s)
-			}
-		}
-	}
+	ss := v.filtered(v.in(c.key), filter)
 	title := c.label
 	if filter != "" {
 		title += "「" + filter + "」"
@@ -313,13 +327,13 @@ func (v view) category(c category, filter string) message.Message {
 	}
 	m := v.head(c.icon, title, fmt.Sprintf("：%d 个在售，%s（%s）", len(ss), priceRange(ss), v.age()))
 	details := c.key == "ship" && v.cat != nil
-	if len(words) > 0 || len(ss) <= longList {
+	if filter != "" || len(ss) <= longList {
 		m.Pre = strings.Join(v.capped(ss, msgMax, details), "\n")
 		return m
 	}
 	if c.key == "ship" && v.cat != nil {
 		m.Pre = strings.Join(append([]string{"🧭 按用途"}, v.roleLines()...), "\n")
-		m.Note = joinNote(m.Note, "💡 发 s 战斗 看一类，s 飞船 <词> 筛选")
+		m.Note = joinNote(m.Note, "💡 发 cb、tr… 看一类，sh <词> 筛选")
 		return m
 	}
 	var picks, news []Ship
@@ -341,14 +355,14 @@ func (v view) category(c category, filter string) message.Message {
 	if len(news) > 0 {
 		slices.SortFunc(news, func(a, b Ship) int { return b.FirstSeen.Compare(a.FirstSeen) })
 		if budget == 0 {
-			out = append(out, fmt.Sprintf("🆕 最近上架 %d 个（发 s 新）", len(news)))
+			out = append(out, fmt.Sprintf("🆕 最近上架 %d 个（发 nw）", len(news)))
 		} else {
 			out = append(out, fmt.Sprintf("🆕 最近上架 %d 个", len(news)))
 			out = append(out, v.capped(news, budget, false)...)
 		}
 	}
 	m.Pre = strings.Join(out, "\n")
-	m.Note = joinNote(m.Note, fmt.Sprintf("💡 共 %d 个，不全列；发 s %s <词> 筛选", len(ss), c.label))
+	m.Note = joinNote(m.Note, fmt.Sprintf("💡 共 %d 个，不全列；发 %s <词> 筛选", len(ss), c.code))
 	return m
 }
 
@@ -366,7 +380,7 @@ func bestDeals(ss []Ship) []Ship {
 }
 
 // sale lists discounted listings by category, biggest discounts first.
-func (v view) sale(only string) message.Message {
+func (v view) sale(only, filter string) message.Message {
 	var out []string
 	total, budget := 0, msgMax
 	for _, c := range categories {
@@ -374,7 +388,7 @@ func (v view) sale(only string) message.Message {
 			continue
 		}
 		var ss []Ship
-		for _, s := range v.in(c.key) {
+		for _, s := range v.filtered(v.in(c.key), filter) {
 			if s.ListPrice > s.Price {
 				ss = append(ss, s)
 			}
@@ -384,13 +398,13 @@ func (v view) sale(only string) message.Message {
 		}
 		total += len(ss)
 		if budget == 0 {
-			out = append(out, fmt.Sprintf("%s %s %d 个（发 s 打折 %s）", c.icon, c.label, len(ss), c.label))
+			out = append(out, fmt.Sprintf("%s %s %d 个（发 dc %s）", c.icon, c.label, len(ss), c.code))
 			continue
 		}
 		out = append(out, fmt.Sprintf("%s %s %d 个", c.icon, c.label, len(ss)))
 		rows := v.capped(bestDeals(ss), budget, false)
 		if len(ss) > budget && only == "" {
-			rows[len(rows)-1] = fmt.Sprintf("  …还有 %d 个，发 s 打折 %s", len(ss)-budget+1, c.label)
+			rows[len(rows)-1] = fmt.Sprintf("  …还有 %d 个，发 dc %s", len(ss)-budget+1, c.code)
 		}
 		budget -= min(len(ss), budget)
 		out = append(out, rows...)
@@ -609,7 +623,7 @@ func (v view) standard(it Item) (int64, bool) {
 //	💤 已下架：Galaxy Freighter - 2 Year（3 天前，$425）
 func (v view) search(q string) message.Message {
 	words := strings.Fields(norm(q))
-	notFound := message.Message{Icon: "🔎", After: "没找到「" + q + "」，发 s 看总览"}
+	notFound := message.Message{Icon: "🔎", After: "没找到「" + q + "」，发 s 看总览，h 看全部指令"}
 	if len(words) == 0 {
 		return notFound
 	}
@@ -670,7 +684,7 @@ func (v view) search(q string) message.Message {
 		out = append(out, head)
 		rows := v.table(in[:min(len(in), searchMax)], false)
 		if len(in) > searchMax {
-			rows[len(rows)-1] = fmt.Sprintf("  …还有 %d 个，发 s %s %s", len(in)-searchMax+1, c.label, q)
+			rows[len(rows)-1] = fmt.Sprintf("  …还有 %d 个，发 %s %s", len(in)-searchMax+1, c.code, q)
 		}
 		out = append(out, rows...)
 	}

@@ -23,7 +23,7 @@ pledge store (see [Store watch](#store-watch-pledge)).
 | `c` | livekit | calls in progress: Matrix room, who, which media, recent audio loss/jitter/RTT |
 | `tls` | certs | certificate expiry |
 | `p` `up` | probe | other machines from the outside (HTTP status, TCP port); availability over 24 h / 7 d / 30 d, monthly downtime budget, incidents; weekly and monthly reports |
-| `s` (`d`) | pledge | RSI pledge store: what is on sale (ships by role, paints, gear, sales, search); ships, paints, gear… coming in, back, restocked, running low, sold out, repriced, gone |
+| `s` `sh` `pt` `cb` `dc` `nw` … (`d`) | pledge | RSI pledge store: what is on sale (ships by role, paints, gear, sales, search); ships, paints, gear… coming in, back, restocked, running low, sold out, repriced, gone |
 | `a` `h` | (built in) | active alerts, help |
 
 User-facing messages are in Chinese.
@@ -199,16 +199,18 @@ year; `jq` reads it:
 jq -c 'select(.name=="Galaxy") | [.t, .why, .price, .list_price]' pledge-log.jsonl
 ```
 
-`s` answers from the last read, never asking RSI:
+The query answers from the last read, never asking RSI. Every command is
+two plain letters (quick on a phone, no input method switching); each
+category and role command takes words to filter by:
 
-| Query | Answer |
+| Command | Answer |
 |---|---|
-| `s` | counts per category, special editions (warbond, LTI and multi-year insurance, discounted ships, packages and packs, anything limited) with the warbond's saving over the standard edition, discounts per category, ships by role |
-| `s 战斗` | one role's ships by price, with maker and size |
-| `s 涂装 [词]` | one category by price; a long one unfiltered shows only its sales, limited and new listings |
-| `s 打折 [分类]` | discounted listings, biggest discounts first |
-| `s 新` | listings that came in during the last two weeks |
+| `s` | counts per category, special editions (warbond, LTI and multi-year insurance, discounted ships, packages and packs, anything limited) with the warbond's saving over the standard edition, discounts per category, ships by role; every line shows its command |
 | `s galaxy` | listings whose name, ship or maker has every word, per category; ones that left; ships the store never had |
+| `sh` `gp` `pk` `pt` `gr` `ad` | ships, game packages, packs, paints, gear, add-ons by price; a long one unfiltered (paints, gear) only its sales, limited and new listings: `pt avenger` filters |
+| `cb` `tr` `mr` `ex` `in` `su` `gd` `rc` `st` | one role's ships by price, with maker and size: combat, transport, multi-role, exploration, industrial, support, ground, racing, starter |
+| `dc [category] [words]` | discounted listings, biggest discounts first: `dc gr` gear only |
+| `nw` | listings that came in during the last two weeks |
 
 Roles, makers and sizes come from the RSI Ship Matrix
 (`/ship-matrix/index`, 258 ships, 300 KB gzipped, 5 MB of JSON decoded one
@@ -231,7 +233,7 @@ since it is not about the host:
 ```
 
 To see the query with real data (prices follow the IP, so run it where the
-bot runs): `PLEDGE_LIVE=1 PLEDGE_ASK='s;s 涂装;s galaxy' go test -run LiveQuery -v ./internal/features/pledge`.
+bot runs): `PLEDGE_LIVE=1 PLEDGE_ASK='s;pt;s galaxy' go test -run LiveQuery -v ./internal/features/pledge`.
 
 What else Pledge Watch does and could be added here:
 [docs/pledge-roadmap.md](docs/pledge-roadmap.md).

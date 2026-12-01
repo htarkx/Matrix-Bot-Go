@@ -57,7 +57,7 @@ func TestLive(t *testing.T) {
 // TestLiveQuery reads the real store and Ship Matrix once and prints the
 // store query's answers, to see a layout with real data:
 //
-//	PLEDGE_LIVE=1 PLEDGE_ASK='s;s 涂装;s galaxy' go test -run LiveQuery -v ./internal/features/pledge
+//	PLEDGE_LIVE=1 PLEDGE_ASK='s;pt;s galaxy' go test -run LiveQuery -v ./internal/features/pledge
 //
 // Prices follow the caller's IP: run it where the bot runs.
 func TestLiveQuery(t *testing.T) {
@@ -89,10 +89,10 @@ func TestLiveQuery(t *testing.T) {
 	asks := cmp.Or(os.Getenv("PLEDGE_ASK"), "s")
 	for _, q := range strings.Split(asks, ";") {
 		words := strings.Fields(q)
-		if len(words) == 0 || words[0] != "s" {
+		if len(words) == 0 {
 			continue
 		}
-		msg, err := mod.cmdStore(context.Background(), bot.Request{Args: words[1:]})
+		msg, err := command(mod, words...)
 		if err != nil {
 			t.Fatal(err)
 		}

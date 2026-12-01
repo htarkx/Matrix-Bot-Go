@@ -3,12 +3,14 @@ package pledge
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/htarkx/Matrix-Bot-Go/internal/bot"
 	"github.com/htarkx/Matrix-Bot-Go/internal/human"
+	"github.com/htarkx/Matrix-Bot-Go/internal/message"
 )
 
 // listing is a store resource with a ship id, an insurance and an edition.
@@ -61,19 +63,26 @@ func queryHarness(t *testing.T, cat bool, others ...map[string][]map[string]any)
 	return h
 }
 
-func (h *harness) ask(args ...string) string {
+// ask runs a store command as the bot would ("pt", "avenger") and returns
+// the plain answer.
+func (h *harness) ask(cmd string, args ...string) string {
 	h.t.Helper()
-	for _, c := range h.m.Commands() {
-		if c.Name == "store" {
-			msg, err := c.Run(context.Background(), bot.Request{Args: args})
-			if err != nil {
-				h.t.Fatal(err)
-			}
-			return msg.Plain()
+	msg, err := command(h.m, append([]string{cmd}, args...)...)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return msg.Plain()
+}
+
+// command finds a command by name or alias, case-insensitive like the bot.
+func command(m *Module, words ...string) (message.Message, error) {
+	name := strings.ToLower(words[0])
+	for _, c := range m.Commands() {
+		if c.Name == name || slices.Contains(c.Aliases, name) {
+			return c.Run(context.Background(), bot.Request{Args: words[1:]})
 		}
 	}
-	h.t.Fatal("no store command")
-	return ""
+	return message.Message{}, fmt.Errorf("no command %q", name)
 }
 
 func mustContain(t *testing.T, got string, wants ...string) {
@@ -87,20 +96,20 @@ func mustContain(t *testing.T, got string, wants ...string) {
 
 func TestStoreOverview(t *testing.T) {
 	h := queryHarness(t, true)
-	got := h.ask()
+	got := h.ask("s")
 	mustContain(t, got,
 		"RSI 商店：25 个在售（3 分钟前读过）",
-		"🚀 飞船 25 · 🎮 游戏包 0 · 🎁 套装 0",
+		"🚀 sh 飞船 25 · 🎮 gp 游戏包 0 · 🎁 pk 套装 0",
 		"✨ 特别版 5 个",
 		"Skylark", "标准版 $45，省 $5",
 		"Galaxy - 2 Year", "标准版 $400，省 $40",
 		"Meteor - 10 Year",
 		"-12%", "🏷️ 原价 $40", // the discounted Pulse LX
 		"🔥 打折 1 个：🚀 飞船 1",
-		"⚔️ 战斗 5 $30–$260",
-		"🧰 多用途 3 $360–$425",
+		"⚔️ cb 战斗 5 $30–$260",
+		"🧰 mr 多用途 3 $360–$425",
 		"❔ 其他 15",
-		"s 战斗",
+		"cb、pt",
 	)
 	// A warbond with no standard edition of the same name says nothing.
 	for _, l := range strings.Split(got, "\n") {
@@ -131,17 +140,17 @@ func checkASCIIBeforeName(t *testing.T, text, name string) {
 
 func TestStoreRole(t *testing.T) {
 	h := queryHarness(t, true)
-	for _, q := range []string{"战斗", "combat", "Combat"} {
+	for _, q := range []string{"cb", "CB", "combat"} {
 		got := h.ask(q)
 		mustContain(t, got, "战斗：5 个在售", "Pulse", "Skylark", "Pulse LX", "Meteor - 10 Year")
 		if strings.Index(got, "Pulse") > strings.Index(got, "Meteor") {
 			t.Errorf("%s: not by price:\n%s", q, got)
 		}
 	}
-	got := h.ask("多用途")
+	got := h.ask("mr")
 	mustContain(t, got, "Galaxy", "概念中")
 	checkASCIIBeforeName(t, got, "Galaxy Freighter")
-	if got := h.ask("飞船"); strings.Count(got, "\n") < 25 {
+	if got := h.ask("sh"); strings.Count(got, "\n") < 25 {
 		t.Errorf("飞船 lists %d lines", strings.Count(got, "\n"))
 	}
 }
@@ -156,25 +165,25 @@ func TestStoreSearch(t *testing.T) {
 	h.read()
 	h.now = h.now.Add(2 * time.Hour)
 
-	got := h.ask("galaxy")
+	got := h.ask("s", "galaxy")
 	mustContain(t, got,
 		"🚀 飞船 2 · Galaxy（RSI · 多用途", "大型", "概念中",
 		"$360  2y WB  Galaxy - 2 Year", "省 $40",
 		"💤 已下架：Galaxy Freighter - 2 Year（2 小时",
 	)
-	if got := h.ask("GAL", "2", "year"); !strings.Contains(got, "Galaxy - 2 Year") {
+	if got := h.ask("s", "GAL", "2", "year"); !strings.Contains(got, "Galaxy - 2 Year") {
 		t.Errorf("multi-word: %s", got)
 	}
-	if got := h.ask("hyun"); !strings.Contains(got, "没找到") {
+	if got := h.ask("s", "hyun"); !strings.Contains(got, "没找到") {
 		t.Errorf("no match: %s", got)
 	}
 	// A ship the store never had comes from the Ship Matrix.
-	mustContain(t, h.ask("idris"), "Idris-P", "不在商店")
+	mustContain(t, h.ask("s", "idris"), "Idris-P", "不在商店")
 	// Diacritics fold: Hyūn is found as hyun.
 	res = append(res, listing("hyun", "Hyūn", 700, 22000, false, "6 Month Insurance"))
 	h.store.set(res)
 	h.read()
-	mustContain(t, h.ask("hyun"), "Hyūn", "$220")
+	mustContain(t, h.ask("s", "hyun"), "Hyūn", "$220")
 }
 
 func TestStoreLowest(t *testing.T) {
@@ -186,25 +195,25 @@ func TestStoreLowest(t *testing.T) {
 	res[2]["price"] = map[string]any{"amount": 40000, "discounted": nil}
 	h.store.set(res)
 	h.read()
-	mustContain(t, h.ask("galaxy"), "📉 最低 $350")
+	mustContain(t, h.ask("s", "galaxy"), "📉 最低 $350")
 }
 
 // Without the Ship Matrix the overview is one price list, not an error.
 func TestStoreWithoutCatalog(t *testing.T) {
 	h := queryHarness(t, false)
-	got := h.ask()
+	got := h.ask("s")
 	mustContain(t, got, "特别版 5 个")
 	if strings.Contains(got, "按用途") {
 		t.Errorf("grouped without a catalog:\n%s", got)
 	}
-	mustContain(t, h.ask("战斗"), "分类")
-	mustContain(t, h.ask("飞船"), "PTV Buggy", "Filler O")
-	mustContain(t, h.ask("galaxy"), "Galaxy - 2 Year")
+	mustContain(t, h.ask("cb"), "分类")
+	mustContain(t, h.ask("sh"), "PTV Buggy", "Filler O")
+	mustContain(t, h.ask("s", "galaxy"), "Galaxy - 2 Year")
 }
 
 func TestStoreNotReadYet(t *testing.T) {
 	h := newHarness(t, "")
-	mustContain(t, h.ask(), "还没读过")
+	mustContain(t, h.ask("s"), "还没读过")
 }
 
 func TestSummaryCounts(t *testing.T) {
@@ -212,5 +221,24 @@ func TestSummaryCounts(t *testing.T) {
 	lines, _ := h.m.Summary(context.Background())
 	if want := "商店  25 个在售 · 特别版 5 · 打折 1 · 限量 0 · 3 分钟前读过"; lines[0] != want {
 		t.Errorf("summary\n got %q\nwant %q", lines[0], want)
+	}
+}
+
+// Every query command is two ASCII letters (s excepted), all distinct,
+// none a built-in's (d, a, h).
+func TestCommandNames(t *testing.T) {
+	h := newHarness(t, "")
+	seen := map[string]bool{"d": true, "a": true, "h": true, "?": true, "dashboard": true, "alerts": true, "help": true}
+	for _, c := range h.m.Commands() {
+		for _, n := range append([]string{c.Name}, c.Aliases...) {
+			if seen[n] {
+				t.Errorf("%q used twice", n)
+			}
+			seen[n] = true
+		}
+		a := c.Aliases[0]
+		if c.Name != "store" && (len(a) != 2 || strings.Trim(a, "abcdefghijklmnopqrstuvwxyz") != "") {
+			t.Errorf("%s: alias %q is not two letters", c.Name, a)
+		}
 	}
 }

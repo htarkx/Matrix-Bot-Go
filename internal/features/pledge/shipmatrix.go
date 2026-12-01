@@ -58,21 +58,22 @@ type catalog struct {
 
 // roles are the store query's groups, in display order. The Ship Matrix
 // spells its types inconsistently ("Transporter", "transport", "Multi-Role",
-// "multi"); every spelling maps to one key.
+// "multi"); every spelling maps to one key. Code is the store query's
+// two-letter command for the role.
 var roles = []struct {
-	key, label, icon string
-	types            []string // Ship Matrix types (lowercase) and query words
+	key, label, icon, code string
+	types                  []string // Ship Matrix types, lowercase
 }{
-	{"combat", "战斗", "⚔️", []string{"combat", "destroyer"}},
-	{"transport", "运输", "📦", []string{"transport", "transporter", "cargo"}},
-	{"multi", "多用途", "🧰", []string{"multi", "multi-role", "multirole"}},
-	{"exploration", "探索", "🔭", []string{"exploration"}},
-	{"industrial", "工业", "⛏️", []string{"industrial"}},
-	{"support", "支援", "🛟", []string{"support"}},
-	{"ground", "地面", "🚙", []string{"ground", "vehicle"}},
-	{"competition", "竞速", "🏁", []string{"competition", "racing"}},
-	{"starter", "新手", "🌱", []string{"starter"}},
-	{"other", "其他", "❔", []string{"other"}},
+	{"combat", "战斗", "⚔️", "cb", []string{"combat", "destroyer"}},
+	{"transport", "运输", "📦", "tr", []string{"transport", "transporter"}},
+	{"multi", "多用途", "🧰", "mr", []string{"multi", "multi-role"}},
+	{"exploration", "探索", "🔭", "ex", []string{"exploration"}},
+	{"industrial", "工业", "⛏️", "in", []string{"industrial"}},
+	{"support", "支援", "🛟", "su", []string{"support"}},
+	{"ground", "地面", "🚙", "gd", []string{"ground"}},
+	{"competition", "竞速", "🏁", "rc", []string{"competition"}},
+	{"starter", "新手", "🌱", "st", []string{"starter"}},
+	{"other", "其他", "❔", "", nil},
 }
 
 // role maps a Ship Matrix type to a roles key.

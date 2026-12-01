@@ -110,8 +110,8 @@ func TestMessageCap(t *testing.T) {
 		gear[i]["price"] = map[string]any{"amount": 1000, "discounted": 900}
 	}
 	h := queryHarness(t, true, map[string][]map[string]any{"289": gear})
-	for _, q := range [][]string{{"装备"}, {"打折"}, {"打折", "装备"}, {"装备", "gear"}} {
-		got := h.ask(q...)
+	for _, q := range [][]string{{"gr"}, {"dc"}, {"dc", "gr"}, {"gr", "gear"}} {
+		got := h.ask(q[0], q[1:]...)
 		if n := strings.Count(got, "Gear "); n > msgMax {
 			t.Errorf("%v lists %d", q, n)
 		}

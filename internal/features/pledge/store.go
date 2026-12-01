@@ -30,17 +30,17 @@ type category struct {
 	key, product, label, icon string
 	// push: new, back and restocked listings of this category are pushed;
 	// the others are posted without a notification.
-	push  bool
-	words []string // what the store query accepts for it
+	push bool
+	code string // the store query's two-letter command
 }
 
 var categories = []category{
-	{"ship", "72", "飞船", "🚀", true, []string{"飞船", "船", "ship", "ships"}},
-	{"package", "45", "游戏包", "🎮", true, []string{"游戏包", "package", "packages"}},
-	{"pack", "270", "套装", "🎁", true, []string{"套装", "pack", "packs"}},
-	{"paint", "268", "涂装", "🎨", false, []string{"涂装", "paint", "paints"}},
-	{"gear", "289", "装备", "🪖", false, []string{"装备", "武器", "护甲", "gear", "weapon", "weapons", "armor"}},
-	{"addon", "3", "附加件", "🔧", false, []string{"附加件", "附加", "模块", "addon", "addons", "add-ons", "module"}},
+	{"ship", "72", "飞船", "🚀", true, "sh"},
+	{"package", "45", "游戏包", "🎮", true, "gp"},
+	{"pack", "270", "套装", "🎁", true, "pk"},
+	{"paint", "268", "涂装", "🎨", false, "pt"},
+	{"gear", "289", "装备", "🪖", false, "gr"},
+	{"addon", "3", "附加件", "🔧", false, "ad"},
 }
 
 func categoryOf(key string) category {

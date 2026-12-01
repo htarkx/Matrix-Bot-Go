@@ -141,20 +141,20 @@ func TestCategoryQueries(t *testing.T) {
 	h.store.others["268"] = append(ps, ship("pnew", "Galaxy - Nebula Paint", 900))
 	h.read()
 
-	got := h.ask("涂装")
+	got := h.ask("pt")
 	mustContain(t, got, "涂装：31 个在售", "🔥 打折 / 限量 1 个", "-50%  Avenger - Paint 3", "🏷️ 原价 $10",
-		"🆕 最近上架 1 个", "Galaxy - Nebula Paint", "s 涂装 <词>")
+		"🆕 最近上架 1 个", "Galaxy - Nebula Paint", "pt <词>")
 	if strings.Contains(got, "Avenger - Paint 7") {
 		t.Errorf("long category listed whole:\n%s", got)
 	}
-	mustContain(t, h.ask("paint", "nebula"), "涂装「nebula」：1 个在售", "Galaxy - Nebula Paint")
-	mustContain(t, h.ask("武器"), "装备：2 个在售", "Behring Rifle", "Gemini Armor")
-	mustContain(t, h.ask("打折"), "打折：2 个", "🚀 飞船 1 个", "🎨 涂装 1 个", "Pulse LX")
-	if got := h.ask("打折", "涂装"); strings.Contains(got, "Pulse LX") {
+	mustContain(t, h.ask("pt", "nebula"), "涂装「nebula」：1 个在售", "Galaxy - Nebula Paint")
+	mustContain(t, h.ask("gr"), "装备：2 个在售", "Behring Rifle", "Gemini Armor")
+	mustContain(t, h.ask("dc"), "打折：2 个", "🚀 飞船 1 个", "🎨 涂装 1 个", "Pulse LX")
+	if got := h.ask("dc", "pt"); strings.Contains(got, "Pulse LX") {
 		t.Errorf("打折 涂装 has ships:\n%s", got)
 	}
-	mustContain(t, h.ask("新"), "最近两周上架：1 个", "🎨 涂装 1 个", "Galaxy - Nebula Paint")
+	mustContain(t, h.ask("nw"), "最近两周上架：1 个", "🎨 涂装 1 个", "Galaxy - Nebula Paint")
 	// Search covers every category, a table each.
-	mustContain(t, h.ask("galaxy"), "🚀 飞船 3 · Galaxy（", "🎨 涂装 1", "Galaxy - Nebula Paint")
-	mustContain(t, h.ask(), "🎨 涂装 31 · 🪖 装备 2", "🔥 打折 2 个：🚀 飞船 1 · 🎨 涂装 1")
+	mustContain(t, h.ask("s", "galaxy"), "🚀 飞船 3 · Galaxy（", "🎨 涂装 1", "Galaxy - Nebula Paint")
+	mustContain(t, h.ask("s"), "🎨 pt 涂装 31 · 🪖 gr 装备 2", "🔥 打折 2 个：🚀 飞船 1 · 🎨 涂装 1")
 }
