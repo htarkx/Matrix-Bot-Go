@@ -81,7 +81,7 @@ func TestLiveQuery(t *testing.T) {
 	if err := mod.refreshCatalog(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{stateFile, matrixFile} {
+	for _, f := range []string{stateFile, matrixFile, logFile} {
 		if fi, err := os.Stat(filepath.Join(env.StateDir, f)); err == nil {
 			t.Logf("%s: %d bytes", f, fi.Size())
 		}

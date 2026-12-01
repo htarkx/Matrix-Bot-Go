@@ -34,9 +34,8 @@ func (m *Module) Commands() []bot.Command {
 
 const (
 	longList  = 25 // a category longer than this is not listed whole unfiltered
-	listMax   = 40 // rows in a list
-	picksMax  = 10 // rows per section of a summary
-	searchMax = 8  // rows per category in a search
+	msgMax    = 50 // listings in one message, all its sections together
+	searchMax = 8  // listings per category in a search
 	recent    = 14 * 24 * time.Hour
 )
 
@@ -198,7 +197,7 @@ func (v view) overview() message.Message {
 	}
 	if len(special) > 0 {
 		out = append(out, "", fmt.Sprintf("✨ 特别版 %d 个", len(special)))
-		out = append(out, v.table(special, false)...)
+		out = append(out, v.capped(special, msgMax, false)...)
 	}
 	if line := v.saleLine(); line != "" {
 		out = append(out, line)
@@ -286,7 +285,7 @@ func (v view) role(key string) message.Message {
 		return message.Message{Icon: "🛒", After: "现在没有在售的" + label + "船"}
 	}
 	m := v.head(roleIcon(key), label, fmt.Sprintf("：%d 个在售，%s（%s）", len(group), priceRange(group), v.age()))
-	m.Pre = strings.Join(v.table(group, true), "\n")
+	m.Pre = strings.Join(v.capped(group, msgMax, true), "\n")
 	return m
 }
 
@@ -315,7 +314,7 @@ func (v view) category(c category, filter string) message.Message {
 	m := v.head(c.icon, title, fmt.Sprintf("：%d 个在售，%s（%s）", len(ss), priceRange(ss), v.age()))
 	details := c.key == "ship" && v.cat != nil
 	if len(words) > 0 || len(ss) <= longList {
-		m.Pre = strings.Join(v.capped(ss, listMax, details), "\n")
+		m.Pre = strings.Join(v.capped(ss, msgMax, details), "\n")
 		return m
 	}
 	if c.key == "ship" && v.cat != nil {
@@ -333,14 +332,20 @@ func (v view) category(c category, filter string) message.Message {
 		}
 	}
 	var out []string
+	budget := msgMax
 	if len(picks) > 0 {
 		out = append(out, fmt.Sprintf("🔥 打折 / 限量 %d 个", len(picks)))
-		out = append(out, v.capped(bestDeals(picks), picksMax, false)...)
+		out = append(out, v.capped(bestDeals(picks), budget, false)...)
+		budget -= min(len(picks), budget)
 	}
 	if len(news) > 0 {
 		slices.SortFunc(news, func(a, b Ship) int { return b.FirstSeen.Compare(a.FirstSeen) })
-		out = append(out, fmt.Sprintf("🆕 最近上架 %d 个", len(news)))
-		out = append(out, v.capped(news, picksMax, false)...)
+		if budget == 0 {
+			out = append(out, fmt.Sprintf("🆕 最近上架 %d 个（发 s 新）", len(news)))
+		} else {
+			out = append(out, fmt.Sprintf("🆕 最近上架 %d 个", len(news)))
+			out = append(out, v.capped(news, budget, false)...)
+		}
 	}
 	m.Pre = strings.Join(out, "\n")
 	m.Note = joinNote(m.Note, fmt.Sprintf("💡 共 %d 个，不全列；发 s %s <词> 筛选", len(ss), c.label))
@@ -363,7 +368,7 @@ func bestDeals(ss []Ship) []Ship {
 // sale lists discounted listings by category, biggest discounts first.
 func (v view) sale(only string) message.Message {
 	var out []string
-	total := 0
+	total, budget := 0, msgMax
 	for _, c := range categories {
 		if only != "" && c.key != only {
 			continue
@@ -378,15 +383,16 @@ func (v view) sale(only string) message.Message {
 			continue
 		}
 		total += len(ss)
-		limit := picksMax
-		if only != "" {
-			limit = listMax
+		if budget == 0 {
+			out = append(out, fmt.Sprintf("%s %s %d 个（发 s 打折 %s）", c.icon, c.label, len(ss), c.label))
+			continue
 		}
 		out = append(out, fmt.Sprintf("%s %s %d 个", c.icon, c.label, len(ss)))
-		rows := v.capped(bestDeals(ss), limit, false)
-		if len(ss) > limit {
-			rows[len(rows)-1] = fmt.Sprintf("  …还有 %d 个，发 s 打折 %s", len(ss)-limit+1, c.label)
+		rows := v.capped(bestDeals(ss), budget, false)
+		if len(ss) > budget && only == "" {
+			rows[len(rows)-1] = fmt.Sprintf("  …还有 %d 个，发 s 打折 %s", len(ss)-budget+1, c.label)
 		}
+		budget -= min(len(ss), budget)
 		out = append(out, rows...)
 	}
 	if total == 0 {
@@ -411,6 +417,7 @@ func (v view) recent() message.Message {
 	slices.SortFunc(ss, func(a, b Ship) int { return b.FirstSeen.Compare(a.FirstSeen) })
 	m := v.head("🆕", "最近两周上架", fmt.Sprintf("：%d 个（%s）", len(ss), v.age()))
 	var out []string
+	budget := msgMax
 	for _, c := range categories {
 		var in []Ship
 		for _, s := range ss {
@@ -418,9 +425,13 @@ func (v view) recent() message.Message {
 				in = append(in, s)
 			}
 		}
-		if len(in) > 0 {
-			out = append(out, fmt.Sprintf("%s %s %d 个", c.icon, c.label, len(in)))
-			out = append(out, v.capped(in, picksMax, false)...)
+		if len(in) == 0 {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s %s %d 个", c.icon, c.label, len(in)))
+		if budget > 0 {
+			out = append(out, v.capped(in, budget, false)...)
+			budget -= min(len(in), budget)
 		}
 	}
 	m.Pre = strings.Join(out, "\n")
@@ -439,6 +450,9 @@ func (v view) watchedSince() string {
 
 // capped is a table of at most limit rows, the last saying how many more.
 func (v view) capped(ss []Ship, limit int, details bool) []string {
+	if limit <= 0 {
+		return nil
+	}
 	if len(ss) <= limit {
 		return v.table(ss, details)
 	}

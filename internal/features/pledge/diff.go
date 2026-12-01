@@ -71,11 +71,12 @@ type shortRead struct {
 	Count int    `json:"count"`
 }
 
-// observe folds one read of the store into st and returns what changed and
+// observe folds one read of the store into st and returns what changed,
 // the categories read for the first time (their listings are recorded
-// without events). An error means the read is not believable; st is then
-// left as it was except for the short-read tally.
-func (st *state) observe(items []Item, now time.Time) ([]Event, []string, error) {
+// without events) and every listing that is new, back or differs in
+// anything but its URL (for the price log). An error means the read is not
+// believable; st is then left as it was except for the short-read tally.
+func (st *state) observe(items []Item, now time.Time) ([]Event, []string, []Item, error) {
 	items = dedupe(items)
 	got := map[string]int{}
 	for _, it := range items {
@@ -89,7 +90,7 @@ func (st *state) observe(items []Item, now time.Time) ([]Event, []string, error)
 	}
 	first := len(st.Ships) == 0
 	if first && len(items) < minListings {
-		return nil, nil, fmt.Errorf("商店只返回 %d 个商品，太少，不作为基准", len(items))
+		return nil, nil, nil, fmt.Errorf("商店只返回 %d 个商品，太少，不作为基准", len(items))
 	}
 	var short []string
 	never := false
@@ -111,7 +112,7 @@ func (st *state) observe(items []Item, now time.Time) ([]Event, []string, error)
 			st.Short = &shortRead{Key: key, Count: 1}
 		}
 		if never || st.Short.Count < sameReadsToTrust {
-			return nil, nil, errors.New("商店的" + strings.Join(short, "，"))
+			return nil, nil, nil, errors.New("商店的" + strings.Join(short, "，"))
 		}
 		// Trusted, and the tally stays: until the missing listings are
 		// gone (missesBeforeGone reads) the next read is short again.
@@ -120,10 +121,14 @@ func (st *state) observe(items []Item, now time.Time) ([]Event, []string, error)
 	}
 
 	var events []Event
+	var changed []Item
 	seen := map[string]bool{}
 	for _, it := range items {
 		seen[it.ID] = true
 		old := st.Ships[it.ID]
+		if old == nil || !old.Listed || differs(old.Item, it) {
+			changed = append(changed, it)
+		}
 		_, known := st.Since[it.Category]
 		switch {
 		case !known:
@@ -174,7 +179,13 @@ func (st *state) observe(items []Item, now time.Time) ([]Event, []string, error)
 			fresh = append(fresh, c.key)
 		}
 	}
-	return events, fresh, nil
+	return events, fresh, changed, nil
+}
+
+// differs: something the price log keeps changed (not the URL).
+func differs(a, b Item) bool {
+	a.URL, b.URL, a.ID, b.ID = "", "", "", ""
+	return a != b
 }
 
 func lower(now, was string) bool {

@@ -187,6 +187,18 @@ is a silent baseline (one 👀 message with the counts). Listings (also those
 that left: "last on sale", lowest price seen) and messages Matrix did not take
 (kept for an hour) live in `$STATE_DIRECTORY/pledge.json`.
 
+Every change also goes to a price log, `$STATE_DIRECTORY/pledge-log.jsonl`:
+append only, one JSON line per listing that changed in a read (as it is
+after the read, with why: `new`, `price`, `sold_out`, …, `change`,
+`baseline`), `gone` lines, and `gap` lines for times without reads (what
+happened then is not known). It is never rewritten; a torn last line from a
+crash is skipped. Prices change rarely, so it grows by some hundred KB a
+year; `jq` reads it:
+
+```sh
+jq -c 'select(.name=="Galaxy") | [.t, .why, .price, .list_price]' pledge-log.jsonl
+```
+
 `s` answers from the last read, never asking RSI:
 
 | Query | Answer |
@@ -202,8 +214,9 @@ Roles, makers and sizes come from the RSI Ship Matrix
 (`/ship-matrix/index`, 258 ships, 300 KB gzipped, 5 MB of JSON decoded one
 ship at a time), read once a day and cached in
 `$STATE_DIRECTORY/shipmatrix.json`; the store's packs carry its ship ids.
-Without it the query lists without roles. Tables keep everything before the
-name ASCII: chat clients draw CJK text and emoji at widths off the monospace
+Without it the query lists without roles. One answer lists at most 50 listings,
+all its sections together, and says how many it left out. Tables keep
+everything before the name ASCII: chat clients draw CJK text and emoji at widths off the monospace
 grid.
 
 Prices are what RSI shows the caller's IP: US dollars before tax from an EU

@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -107,6 +108,7 @@ type Module struct {
 	store      *client
 	path       string // state file, "" = memory only
 	matrixPath string // Ship Matrix cache, "" = memory only
+	logPath    string // price log, "" = none
 	now        func() time.Time
 
 	sending sync.Mutex // one flush at a time
@@ -161,6 +163,7 @@ func newWithClock(env bot.Env, raw json.RawMessage, now func() time.Time) (*Modu
 			m.st = st
 		}
 		m.matrixPath = filepath.Join(env.StateDir, matrixFile)
+		m.logPath = filepath.Join(env.StateDir, logFile)
 		cat, err := loadCatalog(m.matrixPath)
 		if err != nil {
 			env.Log.Warn("pledge: Ship Matrix cache unreadable; reading it again", "err", err)
@@ -234,15 +237,23 @@ func (m *Module) run(ctx context.Context) error {
 	}
 	m.st.Tried = now
 	m.st.Tries++
+	var recs []logRec
+	if m.logPath != "" && !logExists(m.logPath) {
+		recs = m.snapshot(now) // the log starts with what the state knows
+	}
+	prevOK := m.st.LastOK
 	var events []Event
 	var fresh []string
+	var changed []Item
 	if err == nil {
-		events, fresh, err = m.st.observe(items, now)
+		events, fresh, changed, err = m.st.observe(items, now)
 	}
 	if err != nil {
 		m.st.Fails++
 		m.st.LastErr = err.Error()
 	} else {
+		maxGap := m.cfg.Interval.Duration + m.cfg.Interval.Duration/2
+		recs = append(recs, logRecords(now, prevOK, maxGap, changed, events, fresh)...)
 		m.st.Fails, m.st.LastErr, m.st.LastOK, m.st.Slot = 0, "", now, slot
 		m.st.Outbox = append(m.st.Outbox, m.messages(events, now)...)
 		if msg, ok := m.welcome(fresh); ok {
@@ -253,11 +264,30 @@ func (m *Module) run(ctx context.Context) error {
 	if err != nil {
 		m.env.Log.Warn("pledge: store read failed", "err", err)
 	}
+	if m.logPath != "" {
+		if lerr := appendLog(m.logPath, recs); lerr != nil {
+			m.env.Log.Error("pledge: price log not written", "err", lerr)
+		}
+	}
 	m.flush(ctx, now)
 	if serr := m.save(); serr != nil {
 		return serr
 	}
 	return nil
+}
+
+// snapshot is a log record for every listing the state holds as listed.
+// Call with mu held.
+func (m *Module) snapshot(now time.Time) []logRec {
+	var out []logRec
+	for _, id := range slices.Sorted(maps.Keys(m.st.Ships)) {
+		if s := m.st.Ships[id]; s.Listed {
+			it := s.Item
+			it.ID = id
+			out = append(out, logRec{T: now, K: "item", Why: []string{"snapshot"}, ID: id, LogItem: asLogItem(it)})
+		}
+	}
+	return out
 }
 
 // welcome announces categories read for the first time, if any of them

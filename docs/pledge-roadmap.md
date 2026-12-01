@@ -32,13 +32,14 @@ packs, `s 打折` and `s 新`. Not done: "did you mean" (upstream uses difflib
 on whole names and single words; Go would need a small edit-distance
 function).
 
-### 3. Price history from our own log (~80 lines)
+### 3. Price history from our own log — log done (v0.4.1)
 
-Lowest price and last warbond price per ship in `s` replies and in change
-messages ("历史最低 $X，YYYY-MM-DD"). Needs an event log or per-ship history
-in `pledge.json` (the lowest price is already kept). Only knows what this bot
-has seen since it started. Upstream's longer history comes from the Star
-Citizen Wiki's store records (see "Not worth it").
+Every change is kept in `pledge-log.jsonl` (see the README); the lowest price
+is also in `pledge.json`. Not done: showing it, e.g. a price line per
+edition in `s <ship>` ("$400 → $360 (12-05, warbond) → $400") or the last
+warbond price in change messages. Only knows what this bot has seen since
+2026-12-01; upstream's longer history comes from the Star Citizen Wiki's
+store records (see "Not worth it").
 
 ### 4. Upgrade (CCU) store (~220 lines)
 
