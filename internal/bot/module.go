@@ -42,6 +42,10 @@ type Env struct {
 	// alerts room without a push notification, or Telegram when Matrix
 	// cannot deliver it or the bot has no Matrix. Dry runs only log it.
 	Post func(ctx context.Context, msg message.Message) error
+	// Push is Post with a push notification (m.text): news the admin wants
+	// to see now, such as a ship coming into a store. Not for alerts: those
+	// are checks, so they recover and remind.
+	Push func(ctx context.Context, msg message.Message) error
 }
 
 // Stopper is optionally implemented by a module that must do something on

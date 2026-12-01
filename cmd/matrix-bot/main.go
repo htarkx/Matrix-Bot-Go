@@ -25,6 +25,7 @@ import (
 	"github.com/htarkx/Matrix-Bot-Go/internal/features/homeserver"
 	"github.com/htarkx/Matrix-Bot-Go/internal/features/hostwatch"
 	"github.com/htarkx/Matrix-Bot-Go/internal/features/livekit"
+	"github.com/htarkx/Matrix-Bot-Go/internal/features/pledge"
 	"github.com/htarkx/Matrix-Bot-Go/internal/features/probe"
 	"github.com/htarkx/Matrix-Bot-Go/internal/features/systemd"
 	"github.com/htarkx/Matrix-Bot-Go/internal/matrix"
@@ -43,6 +44,7 @@ var factories = map[string]bot.Factory{
 	"livekit":    livekit.New,
 	"certs":      certs.New,
 	"probe":      probe.New,
+	"pledge":     pledge.New,
 }
 
 func main() {

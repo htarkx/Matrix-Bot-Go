@@ -1,8 +1,9 @@
 # Matrix-Bot-Go
 
 Small Go bots for a self-hosted Matrix server, built on the standard library
-only. Today it ships one job: **watch the host it runs on, and the Matrix
-server on it**, and talk about both.
+only. Its main job: **watch the host it runs on, and the Matrix server on
+it**, and talk about both. A second, unrelated module watches the Star Citizen
+pledge store (see [Store watch](#store-watch-pledge)).
 
 - Alerts (CPU, swap activity, memory, disk, systemd units, backup jobs, TLS
   certificates) go to a read-only Matrix room; recoveries and reminders follow.
@@ -22,6 +23,7 @@ server on it**, and talk about both.
 | `c` | livekit | calls in progress: Matrix room, who, which media, recent audio loss/jitter/RTT |
 | `tls` | certs | certificate expiry |
 | `p` `up` | probe | other machines from the outside (HTTP status, TCP port); availability over 24 h / 7 d / 30 d, monthly downtime budget, incidents; weekly and monthly reports |
+| (`d`) | pledge | RSI pledge store: ships coming in, back, restocked, running low, sold out, repriced, gone |
 | `a` `h` | (built in) | active alerts, help |
 
 User-facing messages are in Chinese.
@@ -44,6 +46,7 @@ internal/features/b2          B2 bucket usage, listed on a schedule
 internal/features/livekit     MatrixRTC calls on a LiveKit SFU; line quality from its Prometheus endpoint
 internal/features/certs       TLS certificate expiry
 internal/features/probe       outside probes of other hosts, their availability history and reports
+internal/features/pledge      RSI pledge store changes (Star Citizen)
 ```
 
 Everything is under `internal/`: none of it is a public Go API. Features are
@@ -121,8 +124,9 @@ after each Monday-to-Monday week / calendar month at `report_hour` in
 `timezone`; one missed while the bot was down is sent when it is back.
 
 **Module API.** Besides checks, commands and jobs, a module gets from
-`bot.Env` a `StateDir`, the check `Interval` and `Post` (an informational
-message: alerts room without a push, Telegram as fallback); it may implement
+`bot.Env` a `StateDir`, the check `Interval`, `Post` (an informational
+message: alerts room without a push, Telegram as fallback) and `Push` (the
+same with a push notification, for news the admin waits for); it may implement
 `bot.Summarizer` (dashboard) and `bot.Stopper` (called on shutdown). Jobs
 that write state or send are marked `SideEffects`: `-dry-run` and `-exec`
 skip them.
@@ -148,6 +152,44 @@ registration's user namespace must cover it. Bots read their query room with
 the alerts room's power levels are re-applied if they drift. Purging the query
 room uses the Synapse admin API (`purge_history`, also served by Tuwunel), so
 that bot must be a server admin.
+
+### Store watch (pledge)
+
+The `pledge` module reads the public RSI pledge store (Star Citizen's ship
+store, "Standalone Ships") every 5 minutes, as a logged-out visitor: one POST
+of the GraphQL query the store page itself sends, about 2.5 KB gzipped. No
+token is needed today; if the store starts refusing, the read is retried once
+with the guest `Rsi-Token` cookie the store page hands out. It posts:
+
+- 🆕 上架, 🔁 重新上架, 🟢 补货 with a push (`Push`, m.text): what one waits for;
+- 💲 改价, 🟠 库存变少 (limited stock fell a level), 🔴 售罄, ⚫ 下架 without one;
+- one 📋 summary when a read changes more than 12 listings (a sale starting or
+  ending);
+- an alert `RSI：商店 连续 3 次读不到` after three failed reads, recovering
+  like any other.
+
+Guards against a bad read looking like news, from
+[Pledge Watch](https://github.com/DieLaughing/pledgewatch) (AGPL; this is a
+reimplementation of its store bot's behaviour, not a port of its code): a
+listing must be missing two reads in a row to be gone; a read with fewer than
+half the usual listings is a failed read unless the same list comes back
+three reads in a row (then it is real: a sale ended); fewer than 20 listings
+are never trusted; the first read is a silent baseline. Listings and messages
+Matrix did not take (kept for an hour) live in `$STATE_DIRECTORY/pledge.json`.
+
+Prices are what RSI shows the caller's IP: US dollars before tax from an EU
+server, with VAT from Switzerland. Run it as its own bot with its own rooms,
+since it is not about the host:
+
+```json
+{"id": "pledge", "user": "pledge-watch", "admin": "@admin:example.org",
+ "rooms": {"alerts": {"alias": "pledge-watch", "name": "RSI 商店"},
+           "query": {"alias": "pledge-watch-query", "name": "RSI 商店 查询"}},
+ "modules": {"pledge": {"interval": "5m"}}}
+```
+
+What else Pledge Watch does and could be added here:
+[docs/pledge-roadmap.md](docs/pledge-roadmap.md).
 
 ## Configuration
 

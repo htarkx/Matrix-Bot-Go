@@ -122,7 +122,7 @@ func New(o Options) (*Bot, error) {
 		mod, err := f(Env{
 			Host: o.Host, BotID: c.ID, Log: log.With("module", m.Name), Alerts: b.alerts,
 			Matrix: b.me, Secret: secret, StateDir: o.StateDir, Interval: c.Alerts.Interval.Duration,
-			Post: b.post,
+			Post: b.post, Push: b.push,
 		}, m.Config)
 		if err != nil {
 			return nil, fmt.Errorf("bot %s: module %s: %w", c.ID, m.Name, err)
@@ -213,11 +213,20 @@ func (b *Bot) stop() {
 // post sends an informational message: Matrix alerts room as m.notice (no
 // push), Telegram when Matrix did not deliver it or there is no Matrix.
 func (b *Bot) post(ctx context.Context, msg message.Message) error {
+	return b.deliver(ctx, msg, "m.notice")
+}
+
+// push is post as m.text, so the admin's client notifies.
+func (b *Bot) push(ctx context.Context, msg message.Message) error {
+	return b.deliver(ctx, msg, "m.text")
+}
+
+func (b *Bot) deliver(ctx context.Context, msg message.Message, msgtype string) error {
 	if b.dryRun {
-		b.log.Info("dry-run: would post", "text", msg.Plain())
+		b.log.Info("dry-run: would post", "msgtype", msgtype, "text", msg.Plain())
 		return nil
 	}
-	if b.rooms != nil && b.rooms.send(ctx, alertsRoom, msg, "m.notice") {
+	if b.rooms != nil && b.rooms.send(ctx, alertsRoom, msg, msgtype) {
 		return nil
 	}
 	if b.rooms != nil {

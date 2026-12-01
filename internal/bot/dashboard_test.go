@@ -197,13 +197,16 @@ type postingModule struct {
 
 func (p *postingModule) Jobs() []Job {
 	return []Job{{Name: "report", Every: time.Hour, Run: func(ctx context.Context) error {
-		return p.env.Post(ctx, message.Message{Icon: "📈", Title: "周报"})
+		if err := p.env.Post(ctx, message.Message{Icon: "📈", Title: "周报"}); err != nil {
+			return err
+		}
+		return p.env.Push(ctx, message.Message{Icon: "🆕", Title: "上架"})
 	}}}
 }
 func (p *postingModule) Stop(context.Context) { close(p.stopped) }
 
-// A module's Post lands in the alerts room without a push (m.notice); its
-// Stop runs once the bot shuts down.
+// A module's Post lands in the alerts room without a push (m.notice), its
+// Push with one (m.text); its Stop runs once the bot shuts down.
 func TestPostAndStop(t *testing.T) {
 	hs, hsSrv := newFakeHS(t)
 	_, tgSrv := newFakeTG(t)
@@ -225,6 +228,13 @@ func TestPostAndStop(t *testing.T) {
 	for _, ev := range hs.sentTo(alerts) {
 		if body, _ := ev.Content["body"].(string); strings.Contains(body, "周报") && ev.Content["msgtype"] != "m.notice" {
 			t.Errorf("report msgtype %v", ev.Content["msgtype"])
+		}
+	}
+	// Push is the same path as m.text, so it notifies.
+	waitFor(t, func() string { return lastBody(hs.sentTo(alerts), "上架") })
+	for _, ev := range hs.sentTo(alerts) {
+		if body, _ := ev.Content["body"].(string); strings.Contains(body, "上架") && ev.Content["msgtype"] != "m.text" {
+			t.Errorf("push msgtype %v", ev.Content["msgtype"])
 		}
 	}
 	cancel()
