@@ -149,9 +149,19 @@ whose `user` equals `sender_localpart` acts as the appservice user; any other
 bot is a virtual user (`?user_id=`), registered on start, so the
 registration's user namespace must cover it. Bots read their query room with
 `/sync`. Rooms are found by alias or created (unencrypted, invite-only);
-the alerts room's power levels are re-applied if they drift. Purging the query
-room uses the Synapse admin API (`purge_history`, also served by Tuwunel), so
-that bot must be a server admin.
+the alerts room's power levels are re-applied if they drift.
+
+History is deleted, not hidden: once an hour a server-admin bot purges its
+query room (`rooms.query.retention`) and the rooms listed in `rooms.purge`
+(its alerts room, other bots' rooms: bots that are not server admins cannot
+purge their own, and should not be made admins for it) through the Synapse
+admin API `purge_history`, also served by Tuwunel. Tuwunel 1.9.4 deletes the
+events from its database and search index and keeps state events (name,
+topic, members), so the rooms keep working; it has no per-room retention
+policy (MSC1763) and keeps redacted events' originals for 60 days, so
+redacting would not free anything. A room that cannot be purged raises
+`self:purge`. Purged messages stay in homeserver backups until those expire,
+and in clients' caches.
 
 ### Store watch (pledge)
 
@@ -246,7 +256,8 @@ strings (`"30s"`, `"10m"`, `"6h"`). Unknown fields are errors.
 | Bot field | Meaning |
 |---|---|
 | `user`, `admin` | Matrix localpart of the bot; the only user whose commands count |
-| `rooms.alerts` / `rooms.query` | alias, name, topic; `retention` purges the query room |
+| `rooms.alerts` / `rooms.query` | alias, name, topic; `retention` purges the query room every `purge_every` (1h) |
+| `rooms.purge` | `[{"alias", "retention"}]`: other rooms of the homeserver whose history this (server-admin) bot purges |
 | `telegram` | `chat_id`; `commands: true` makes this process the token's only `getUpdates` consumer |
 | `alerts` | `interval` (30s), `sustain` (60s), `remind` (6h) |
 | `out_of_band` | alert key prefixes that also go to Telegram |

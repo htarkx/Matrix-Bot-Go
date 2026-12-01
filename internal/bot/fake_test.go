@@ -34,6 +34,13 @@ type fakeHS struct {
 	memberGets int
 	syncs      chan string // bodies for incremental /sync answers
 	nextID     int
+	purges     []purgeCall
+}
+
+// purgeCall is one purge_history request.
+type purgeCall struct {
+	Room string
+	UpTo time.Time
 }
 
 type sentEvent struct {
@@ -66,6 +73,20 @@ func (f *fakeHS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
 	if b, _ := io.ReadAll(r.Body); len(b) > 0 {
 		json.Unmarshal(b, &body)
+	}
+	if p, found := strings.CutPrefix(r.URL.EscapedPath(), "/_synapse/admin/v1/"); found {
+		switch {
+		case strings.HasPrefix(p, "purge_history/"):
+			room, _ := url.PathUnescape(strings.TrimPrefix(p, "purge_history/"))
+			ts, _ := body["purge_up_to_ts"].(float64)
+			f.purges = append(f.purges, purgeCall{room, time.UnixMilli(int64(ts))})
+			json.NewEncoder(w).Encode(map[string]string{"purge_id": "p1"})
+		case strings.HasPrefix(p, "purge_history_status/"):
+			io.WriteString(w, `{"status":"complete"}`)
+		default:
+			http.NotFound(w, r)
+		}
+		return
 	}
 	seg := strings.Split(strings.TrimPrefix(r.URL.EscapedPath(), "/_matrix/client/v3/"), "/")
 	for i := range seg {

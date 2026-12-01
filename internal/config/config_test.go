@@ -15,7 +15,8 @@ const valid = `{
     "id": "watch",
     "user": "watch",
     "admin": "@admin:example.org",
-    "rooms": {"alerts": {"alias": "watch-alerts"}, "query": {"alias": "watch", "retention": "12h"}},
+    "rooms": {"alerts": {"alias": "watch-alerts"}, "query": {"alias": "watch", "retention": "12h"},
+              "purge": [{"alias": "other-query", "retention": "12h"}]},
     "telegram": {"chat_id": 42, "commands": true},
     "alerts": {"interval": "15s"},
     "out_of_band": ["self:"],
@@ -38,6 +39,9 @@ func TestParseValid(t *testing.T) {
 	}
 	if b.Rooms.Query.Retention.Duration != 12*time.Hour || b.Rooms.Query.PurgeEvery.Duration != time.Hour {
 		t.Errorf("room durations: %+v", b.Rooms.Query)
+	}
+	if p := b.Rooms.Purge; len(p) != 1 || p[0].Alias != "other-query" || p[0].Retention.Duration != 12*time.Hour {
+		t.Errorf("purge = %+v", p)
 	}
 	if c.Matrix.TokenCredential != "matrix_token" || b.Telegram.TokenCredential != "telegram_token" {
 		t.Errorf("credential defaults not applied")
@@ -66,6 +70,10 @@ func TestParseRejects(t *testing.T) {
 		"duplicate mod":   {`"alpha": {}`, `"zeta": {}`, "listed twice"},
 		"bad localpart":   {`"user": "watch"`, `"user": "Watch Bot"`, "not a valid localpart"},
 		"modules not obj": {`{"zeta": {"a": 1}, "alpha": {}, "mid": null}`, `[]`, "must be an object"},
+		"purge no time":   {`{"alias": "other-query", "retention": "12h"}`, `{"alias": "other-query"}`, "retention is required"},
+		"purge bad alias": {`"alias": "other-query"`, `"alias": "#other:x"`, "not a valid localpart"},
+		"purge twice":     {`[{"alias": "other-query", "retention": "12h"}]`, `[{"alias": "other-query", "retention": "12h"}, {"alias": "other-query", "retention": "1h"}]`, "listed twice"},
+		"purge own query": {`"alias": "other-query"`, `"alias": "watch"`, "query room"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

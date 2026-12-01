@@ -147,9 +147,9 @@ func New(o Options) (*Bot, error) {
 		}
 	}
 	b.checks = append(b.checks, Check{Name: "self", Run: b.selfCheck})
-	if b.rooms != nil && c.Rooms.Query.Retention.Duration > 0 {
+	if b.rooms != nil && (c.Rooms.Query.Retention.Duration > 0 || len(c.Rooms.Purge) > 0) {
 		b.jobs = append(b.jobs, Job{
-			Name: "purge-query-room", Every: c.Rooms.Query.PurgeEvery.Duration, Delay: time.Minute,
+			Name: "purge-rooms", Every: c.Rooms.Query.PurgeEvery.Duration, Delay: time.Minute,
 			Run: b.purge, SideEffects: true,
 		})
 	}
@@ -361,7 +361,7 @@ func (b *Bot) selfCheck(context.Context) []Finding {
 	b.purgeMu.Lock()
 	defer b.purgeMu.Unlock()
 	if b.purgeErr != nil {
-		return []Finding{{Key: "self:purge", What: "查询房间清理", Msg: "失败（历史会一直累积）：" + b.purgeErr.Error()}}
+		return []Finding{{Key: "self:purge", What: "房间清理", Msg: "失败（历史会一直累积）：" + strings.ReplaceAll(b.purgeErr.Error(), "\n", "；")}}
 	}
 	return nil
 }

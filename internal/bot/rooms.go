@@ -300,13 +300,35 @@ func (r *rooms) postTo(ctx context.Context, id string, msg message.Message, msgt
 	return err == nil
 }
 
-// purge deletes query-room history older than the retention.
+// purge deletes history older than each room's retention: the query room's
+// and the listed rooms' (other bots' rooms, the alerts room). Every room is
+// tried; the error names those that failed.
 func (r *rooms) purge(ctx context.Context) error {
-	id, err := r.room(ctx, queryRoom)
-	if err != nil {
-		return err
+	var errs []error
+	if ret := r.cfg.Query.Retention.Duration; ret > 0 {
+		id, err := r.room(ctx, queryRoom)
+		if err == nil {
+			err = r.purgeRoom(ctx, id, ret)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", r.mx.Alias(r.cfg.Query.Alias), err))
+		}
 	}
-	err = r.me.PurgeHistory(ctx, id, time.Now().Add(-r.cfg.Query.Retention.Duration))
+	for _, p := range r.cfg.Purge {
+		alias := r.mx.Alias(p.Alias)
+		id, err := r.me.ResolveAlias(ctx, alias)
+		if err == nil {
+			err = r.purgeRoom(ctx, id, p.Retention.Duration)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", alias, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (r *rooms) purgeRoom(ctx context.Context, id string, retention time.Duration) error {
+	err := r.me.PurgeHistory(ctx, id, time.Now().Add(-retention))
 	if errors.Is(err, matrix.ErrNothingToPurge) {
 		return nil
 	}

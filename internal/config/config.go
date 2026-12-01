@@ -109,6 +109,18 @@ type Rooms struct {
 	// commands get an answer there, so other talk (such as "!admin …" for
 	// the homeserver) is left alone.
 	Commands []string `json:"command_rooms"`
+	// Purge lists rooms of this homeserver whose history this bot deletes
+	// after a retention, on Query.PurgeEvery: its own alerts room, other
+	// bots' rooms (bots that are not server admins cannot purge their own).
+	// The bot must be a server admin; it need not be a member.
+	Purge []PurgeRoom `json:"purge"`
+}
+
+// PurgeRoom is a room whose messages are deleted once older than Retention.
+// State events (name, topic, members) are kept, so the room keeps working.
+type PurgeRoom struct {
+	Alias     string   `json:"alias"` // localpart, e.g. "watch-alerts"
+	Retention Duration `json:"retention"`
 }
 
 // RoomConfig describes one room.
@@ -278,6 +290,20 @@ func (c *Config) Validate() error {
 				} else if a == b.Rooms.Alerts.Alias || a == b.Rooms.Query.Alias {
 					add("%s: command room %q is already the alerts or query room", where, a)
 				}
+			}
+			purged := map[string]bool{}
+			for _, p := range b.Rooms.Purge {
+				switch {
+				case !localpartRe.MatchString(p.Alias):
+					add("%s: purge room alias %q is not a valid localpart", where, p.Alias)
+				case p.Alias == b.Rooms.Query.Alias:
+					add("%s: purge room %q is the query room: set rooms.query.retention", where, p.Alias)
+				case purged[p.Alias]:
+					add("%s: purge room %q listed twice", where, p.Alias)
+				case p.Retention.Duration <= 0:
+					add("%s: purge room %q: retention is required", where, p.Alias)
+				}
+				purged[p.Alias] = true
 			}
 		}
 		if t := b.Telegram; t != nil {
