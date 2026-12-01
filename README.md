@@ -23,7 +23,7 @@ pledge store (see [Store watch](#store-watch-pledge)).
 | `c` | livekit | calls in progress: Matrix room, who, which media, recent audio loss/jitter/RTT |
 | `tls` | certs | certificate expiry |
 | `p` `up` | probe | other machines from the outside (HTTP status, TCP port); availability over 24 h / 7 d / 30 d, monthly downtime budget, incidents; weekly and monthly reports |
-| (`d`) | pledge | RSI pledge store: ships coming in, back, restocked, running low, sold out, repriced, gone |
+| `s` (`d`) | pledge | RSI pledge store: what is on sale (ships by role, paints, gear, sales, search); ships, paints, gear… coming in, back, restocked, running low, sold out, repriced, gone |
 | `a` `h` | (built in) | active alerts, help |
 
 User-facing messages are in Chinese.
@@ -155,13 +155,21 @@ that bot must be a server admin.
 
 ### Store watch (pledge)
 
-The `pledge` module reads the public RSI pledge store (Star Citizen's ship
-store, "Standalone Ships") every 5 minutes, as a logged-out visitor: one POST
-of the GraphQL query the store page itself sends, about 2.5 KB gzipped. No
-token is needed today; if the store starts refusing, the read is retried once
-with the guest `Rsi-Token` cookie the store page hands out. It posts:
+The `pledge` module reads the public RSI pledge store (Star Citizen) every
+half hour, on the hour and the half hour, as a logged-out visitor: ships (72),
+game packages (45), packs (270), paints (268), gear (289) and add-ons (3), the
+store's own product ids. One read is two POSTs of the GraphQL query the store
+pages send, batched (the body is a list of operations): every category's
+first page, then the remaining pages (RSI gives at most 100 per page). About
+25 KB a read, 590 listings on 2026-12-01. No token is needed today; if the
+store starts refusing, the read is retried once with the guest `Rsi-Token`
+cookie the store page hands out. A slot that fails is retried once five
+minutes later; a slot missed while the bot was down is read only within its
+first five minutes. It posts:
 
-- 🆕 上架, 🔁 重新上架, 🟢 补货 with a push (`Push`, m.text): what one waits for;
+- 🆕 上架, 🔁 重新上架, 🟢 补货 with a push (`Push`, m.text) for ships, game
+  packages and packs: what one waits for; for paints, gear and add-ons
+  without one, the category named (`· 🎨 涂装`);
 - 💲 改价, 🟠 库存变少 (limited stock fell a level), 🔴 售罄, ⚫ 下架 without one;
 - one 📋 summary when a read changes more than 12 listings (a sale starting or
   ending);
@@ -171,11 +179,32 @@ with the guest `Rsi-Token` cookie the store page hands out. It posts:
 Guards against a bad read looking like news, from
 [Pledge Watch](https://github.com/DieLaughing/pledgewatch) (AGPL; this is a
 reimplementation of its store bot's behaviour, not a port of its code): a
-listing must be missing two reads in a row to be gone; a read with fewer than
-half the usual listings is a failed read unless the same list comes back
-three reads in a row (then it is real: a sale ended); fewer than 20 listings
-are never trusted; the first read is a silent baseline. Listings and messages
-Matrix did not take (kept for an hour) live in `$STATE_DIRECTORY/pledge.json`.
+listing must be missing two reads in a row to be gone; a category that had at
+least 10 listings and comes back with fewer than half makes the read a failed
+read unless the same list comes back three reads in a row (then it is real: a
+sale ended); an empty category is never trusted; each category's first read
+is a silent baseline (one 👀 message with the counts). Listings (also those
+that left: "last on sale", lowest price seen) and messages Matrix did not take
+(kept for an hour) live in `$STATE_DIRECTORY/pledge.json`.
+
+`s` answers from the last read, never asking RSI:
+
+| Query | Answer |
+|---|---|
+| `s` | counts per category, special editions (warbond, LTI and multi-year insurance, discounted ships, packages and packs, anything limited) with the warbond's saving over the standard edition, discounts per category, ships by role |
+| `s 战斗` | one role's ships by price, with maker and size |
+| `s 涂装 [词]` | one category by price; a long one unfiltered shows only its sales, limited and new listings |
+| `s 打折 [分类]` | discounted listings, biggest discounts first |
+| `s 新` | listings that came in during the last two weeks |
+| `s galaxy` | listings whose name, ship or maker has every word, per category; ones that left; ships the store never had |
+
+Roles, makers and sizes come from the RSI Ship Matrix
+(`/ship-matrix/index`, 258 ships, 300 KB gzipped, 5 MB of JSON decoded one
+ship at a time), read once a day and cached in
+`$STATE_DIRECTORY/shipmatrix.json`; the store's packs carry its ship ids.
+Without it the query lists without roles. Tables keep everything before the
+name ASCII: chat clients draw CJK text and emoji at widths off the monospace
+grid.
 
 Prices are what RSI shows the caller's IP: US dollars before tax from an EU
 server, with VAT from Switzerland. Run it as its own bot with its own rooms,
@@ -185,8 +214,11 @@ since it is not about the host:
 {"id": "pledge", "user": "pledge-watch", "admin": "@admin:example.org",
  "rooms": {"alerts": {"alias": "pledge-watch", "name": "RSI 商店"},
            "query": {"alias": "pledge-watch-query", "name": "RSI 商店 查询"}},
- "modules": {"pledge": {"interval": "5m"}}}
+ "modules": {"pledge": {"interval": "30m"}}}
 ```
+
+To see the query with real data (prices follow the IP, so run it where the
+bot runs): `PLEDGE_LIVE=1 PLEDGE_ASK='s;s 涂装;s galaxy' go test -run LiveQuery -v ./internal/features/pledge`.
 
 What else Pledge Watch does and could be added here:
 [docs/pledge-roadmap.md](docs/pledge-roadmap.md).

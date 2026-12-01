@@ -3,6 +3,7 @@ package pledge
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -36,12 +37,15 @@ const (
 	// missesBeforeGone: a listing must be missing this many reads in a row
 	// before it counts as gone, so one odd read is not "gone" then "back".
 	missesBeforeGone = 2
-	// A read with fewer than minShare of the listings we hold is a bad read,
-	// not a mass removal...
-	minShare = 0.5
+	// A category with at least minGuarded listings that comes back with
+	// fewer than minShare of them makes the read a bad read, not a mass
+	// removal...
+	minShare   = 0.5
+	minGuarded = 10
 	// ...unless the same shorter list comes back this many reads in a row:
-	// then RSI really took listings down (a sale ending). A list shorter
-	// than minListings is never trusted, nor is one on the very first read.
+	// then RSI really took listings down (a sale ending). An empty
+	// category is never trusted, nor is one under minListings that had
+	// twice that; nor is a first read with fewer than minListings in all.
 	sameReadsToTrust = 3
 	minListings      = 20
 )
@@ -67,30 +71,47 @@ type shortRead struct {
 	Count int    `json:"count"`
 }
 
-// observe folds one read of the store into st and returns what changed. An
-// error means the read is not believable; st is then left as it was except
-// for the short-read tally.
-func (st *state) observe(items []Item, now time.Time) ([]Event, error) {
+// observe folds one read of the store into st and returns what changed and
+// the categories read for the first time (their listings are recorded
+// without events). An error means the read is not believable; st is then
+// left as it was except for the short-read tally.
+func (st *state) observe(items []Item, now time.Time) ([]Event, []string, error) {
 	items = dedupe(items)
-	listed := 0
+	got := map[string]int{}
+	for _, it := range items {
+		got[it.Category]++
+	}
+	listed := map[string]int{}
 	for _, s := range st.Ships {
 		if s.Listed {
-			listed++
+			listed[s.Category]++
 		}
 	}
 	first := len(st.Ships) == 0
 	if first && len(items) < minListings {
-		return nil, fmt.Errorf("商店只返回 %d 个商品，太少，不作为基准", len(items))
+		return nil, nil, fmt.Errorf("商店只返回 %d 个商品，太少，不作为基准", len(items))
 	}
-	if listed > 0 && float64(len(items)) < float64(listed)*minShare {
+	var short []string
+	never := false
+	for _, c := range categories {
+		had, n := listed[c.key], got[c.key]
+		if had < minGuarded || float64(n) >= float64(had)*minShare {
+			continue
+		}
+		short = append(short, fmt.Sprintf("%s只返回 %d 个，平时约 %d 个", c.label, n, had))
+		if n == 0 || (n < minListings && had >= 2*minListings) {
+			never = true
+		}
+	}
+	if len(short) > 0 {
 		key := idsKey(items)
 		if st.Short != nil && st.Short.Key == key {
 			st.Short.Count++
 		} else {
 			st.Short = &shortRead{Key: key, Count: 1}
 		}
-		if len(items) < minListings || st.Short.Count < sameReadsToTrust {
-			return nil, fmt.Errorf("商店只返回 %d 个商品，平时约 %d 个", len(items), listed)
+		if never || st.Short.Count < sameReadsToTrust {
+			return nil, nil, errors.New("商店的" + strings.Join(short, "，"))
 		}
 		// Trusted, and the tally stays: until the missing listings are
 		// gone (missesBeforeGone reads) the next read is short again.
@@ -103,7 +124,9 @@ func (st *state) observe(items []Item, now time.Time) ([]Event, error) {
 	for _, it := range items {
 		seen[it.ID] = true
 		old := st.Ships[it.ID]
+		_, known := st.Since[it.Category]
 		switch {
+		case !known:
 		case old == nil:
 			events = append(events, Event{Kind: KindNew, Item: it})
 		case !old.Listed:
@@ -144,10 +167,14 @@ func (st *state) observe(items []Item, now time.Time) ([]Event, error) {
 			events = append(events, Event{Kind: KindGone, Item: it})
 		}
 	}
-	if first {
-		return nil, nil // the first read is the baseline, not 70 "new" notices
+	var fresh []string
+	for _, c := range categories {
+		if _, known := st.Since[c.key]; !known {
+			st.Since[c.key] = now
+			fresh = append(fresh, c.key)
+		}
 	}
-	return events, nil
+	return events, fresh, nil
 }
 
 func lower(now, was string) bool {

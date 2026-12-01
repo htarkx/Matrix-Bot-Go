@@ -1,7 +1,7 @@
 # pledge: what could come next
 
-The `pledge` module today is the base: read the store, tell what changed. This
-lists what [Pledge Watch](https://github.com/DieLaughing/pledgewatch) (AGPL,
+The `pledge` module reads the store, tells what changed and answers `s`
+queries. This lists what [Pledge Watch](https://github.com/DieLaughing/pledgewatch) (AGPL,
 Python, Discord/Fluxer) does beyond that and what it would take here. Nothing
 below is planned; it is a menu. Sizes are rough Go line counts without tests.
 File names refer to Pledge Watch's `pw/` package (read as of 2026-12-01).
@@ -25,14 +25,12 @@ person at 20 watches. Store watches in `pledge.json`.
 Upstream pushes new/back/restock to a role and pings watchers for
 new/back/restock/low/price (`WATCH_KINDS`).
 
-### 2. Store query (~80 lines)
+### 2. Store query — done (v0.4.0)
 
-`s [ship]`: with no argument, how many listings and how many limited; with
-a name, each matching listing with price and state (in store, sold out,
-limited and its level), or "not in the store, last seen N ago" for ones that
-left. Upstream adds "did you mean" (difflib on whole names and single words);
-Go would need a small edit-distance function. Pairs with 6 for ships that
-were never in the store.
+Done as `s` (see the README), plus paints, gear, add-ons, game packages and
+packs, `s 打折` and `s 新`. Not done: "did you mean" (upstream uses difflib
+on whole names and single words; Go would need a small edit-distance
+function).
 
 ### 3. Price history from our own log (~80 lines)
 
@@ -74,9 +72,12 @@ Dijkstra on cost, cache for an hour. Mind RSI: a full map is 240 requests.
 
 ## Maybe
 
-### 6. Ship Matrix and loaners (~150 lines)
+### 6. Ship Matrix and loaners — Ship Matrix done (v0.4.0)
 
-`catalog.py`. Once a day: `https://robertsspaceindustries.com/ship-matrix/index`
+The daily Ship Matrix read is done (roles, makers, sizes, "概念中", ships the
+store never had in `s`). Not done: the status-change notice, loaners.
+
+Upstream, `catalog.py`. Once a day: `https://robertsspaceindustries.com/ship-matrix/index`
 (every ship that exists, with production status) and the Loaner Ship Matrix
 (`https://support.robertsspaceindustries.com/api/v2/help_center/en-us/articles/360003093114.json`,
 an HTML table in the article body). Gives:
@@ -89,11 +90,12 @@ an HTML table in the article body). Gives:
 Upstream skips posting when more than 12 such changes happen in a day (RSI
 reworked a page).
 
-### 7. Ship modules sold alone (~40 lines)
+### 7. Ship modules sold alone — done (v0.4.0)
 
-Store category `3` (Add-Ons) filtered to names ending in "Module" (Galaxy
-Cargo Module, …), and the modules inside a pack (game items of kind
-`SHIPMOD`), so modular ships' packs can be told apart.
+Add-ons (product 3) are read with everything else; Galaxy and Aurora modules
+show up there and in a search for the ship. Not done: the modules inside a
+pack (game items of kind `SHIPMOD`), so modular ships' packs can be told
+apart.
 
 ## Not worth it in a chat bot
 

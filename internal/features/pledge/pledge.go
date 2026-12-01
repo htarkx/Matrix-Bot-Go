@@ -1,13 +1,15 @@
 // Package pledge watches the public RSI pledge store (Star Citizen) and posts
-// when a ship comes in, comes back, is restocked, runs low, sells out,
-// changes price or leaves. It reads the same listing the store page loads,
-// as a logged-out visitor, one request every few minutes.
+// when something comes in, comes back, is restocked, runs low, sells out,
+// changes price or leaves: ships, game packages and packs, and paints, gear
+// and add-ons. It reads the same listing the store pages load, as a
+// logged-out visitor, every half hour on the hour and the half hour.
 //
-// Ships coming in, coming back and being restocked are pushed (m.text): they
-// are what one waits for. The other changes are posted without a push. A
-// read that changes many listings at once (a sale starting or ending) is one
-// summary instead of a message per listing. A store that cannot be read is
-// an alert (it recovers and reminds like any other).
+// Ships, game packages and packs coming in, coming back and being
+// restocked are pushed (m.text): they are what one waits for. Everything
+// else is posted without a push. A read that changes many listings at once
+// (a sale starting or ending) is one summary instead of a message per
+// listing. A store that cannot be read is an alert (it recovers and reminds
+// like any other).
 //
 // The rules that keep a bad read from looking like news come from Pledge
 // Watch (github.com/DieLaughing/pledgewatch), whose store bot this module
@@ -38,7 +40,9 @@ import (
 
 // Config is the module's JSON configuration.
 type Config struct {
-	// Interval between reads of the store (default 5m, at least 1m).
+	// Interval between reads of the store (default 30m, at least 5m).
+	// Reads fall on multiples of it from midnight UTC: 30m reads at :00
+	// and :30.
 	Interval config.Duration `json:"interval"`
 	// Timeout per request (default 30s).
 	Timeout config.Duration `json:"timeout"`
@@ -48,8 +52,14 @@ type Config struct {
 
 const (
 	// failsBeforeAlert: reads that must fail in a row before the store
-	// counts as unreadable (15 minutes at the default interval).
+	// counts as unreadable (about an hour at the default interval).
 	failsBeforeAlert = 3
+	// A slot's read is retried once, retryAfter after a failure; a slot
+	// missed while the bot was down is read late only within lateRead.
+	retryAfter = 5 * time.Minute
+	lateRead   = 5 * time.Minute
+	// tick is how often the job looks whether a slot is due.
+	tick = time.Minute
 	// bulk: a read with more changes than this is one summary message.
 	bulk = 12
 	// outboxMaxAge: a message Matrix could not take is retried with every
@@ -64,11 +74,19 @@ const (
 type state struct {
 	Version int              `json:"version"`
 	Ships   map[string]*Ship `json:"ships"`
-	Short   *shortRead       `json:"short_read,omitempty"`
-	Fails   int              `json:"fails"`
-	LastErr string           `json:"last_err,omitempty"`
-	LastOK  time.Time        `json:"last_ok"`
-	Outbox  []queued         `json:"outbox,omitempty"`
+	// Since is when each category's first read became its baseline; a
+	// category without one is read quietly once (no 400 "new" paints).
+	Since   map[string]time.Time `json:"since,omitempty"`
+	Short   *shortRead           `json:"short_read,omitempty"`
+	Fails   int                  `json:"fails"`
+	LastErr string               `json:"last_err,omitempty"`
+	LastOK  time.Time            `json:"last_ok"`
+	// Slot is the start of the last slot whose read succeeded; Tried is the
+	// last attempt, Tries the attempts in the slot after Slot.
+	Slot   time.Time `json:"slot,omitzero"`
+	Tried  time.Time `json:"tried,omitzero"`
+	Tries  int       `json:"tries,omitempty"`
+	Outbox []queued  `json:"outbox,omitempty"`
 }
 
 // queued is a message waiting for Matrix to take it.
@@ -78,19 +96,23 @@ type queued struct {
 	Msg  message.Message `json:"msg"`
 }
 
-func newState() *state { return &state{Version: stateVersion, Ships: map[string]*Ship{}} }
+func newState() *state {
+	return &state{Version: stateVersion, Ships: map[string]*Ship{}, Since: map[string]time.Time{}}
+}
 
 // Module is the pledge module.
 type Module struct {
-	bot.NoCommands
-	cfg   Config
-	env   bot.Env
-	store *client
-	path  string // state file, "" = memory only
-	now   func() time.Time
+	cfg        Config
+	env        bot.Env
+	store      *client
+	path       string // state file, "" = memory only
+	matrixPath string // Ship Matrix cache, "" = memory only
+	now        func() time.Time
 
-	mu sync.Mutex
-	st *state
+	sending sync.Mutex // one flush at a time
+	mu      sync.Mutex
+	st      *state
+	cat     *catalog // nil until the Ship Matrix was read
 }
 
 // New is the module factory.
@@ -108,10 +130,10 @@ func newWithClock(env bot.Env, raw json.RawMessage, now func() time.Time) (*Modu
 		}
 	}
 	if c.Interval.Duration == 0 {
-		c.Interval.Duration = 5 * time.Minute
+		c.Interval.Duration = 30 * time.Minute
 	}
-	if c.Interval.Duration < time.Minute {
-		return nil, fmt.Errorf("interval %v is under 1m: be gentle with RSI", c.Interval.Duration)
+	if c.Interval.Duration < 5*time.Minute {
+		return nil, fmt.Errorf("interval %v is under 5m: be gentle with RSI", c.Interval.Duration)
 	}
 	if c.Timeout.Duration == 0 {
 		c.Timeout.Duration = 30 * time.Second
@@ -138,14 +160,22 @@ func newWithClock(env bot.Env, raw json.RawMessage, now func() time.Time) (*Modu
 		} else {
 			m.st = st
 		}
+		m.matrixPath = filepath.Join(env.StateDir, matrixFile)
+		cat, err := loadCatalog(m.matrixPath)
+		if err != nil {
+			env.Log.Warn("pledge: Ship Matrix cache unreadable; reading it again", "err", err)
+		}
+		m.cat = cat
 	}
 	return m, nil
 }
 
-// Jobs reads the store on the interval.
+// Jobs reads the store every slot and the Ship Matrix once a day.
 func (m *Module) Jobs() []bot.Job {
-	return []bot.Job{{Name: "pledge", Every: m.cfg.Interval.Duration, Delay: 5 * time.Second,
-		Run: m.run, SideEffects: true}}
+	return []bot.Job{
+		{Name: "pledge", Every: tick, Delay: 5 * time.Second, Run: m.tick, SideEffects: true},
+		{Name: "shipmatrix", Every: matrixCheck, Delay: 15 * time.Second, Run: m.refreshCatalog},
+	}
 }
 
 // Checks raises the unreadable store.
@@ -161,31 +191,62 @@ func (m *Module) Checks() []bot.Check {
 	}}}
 }
 
+// due says whether a read is due now: once per slot (on the hour and the
+// half hour by default), retried once after a failure, and a slot missed
+// while the bot was down only if it began within lateRead. A store never
+// read is read at once.
+func (m *Module) due(now time.Time) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st := m.st
+	if st.LastOK.IsZero() && st.Tried.IsZero() {
+		return true
+	}
+	slot := now.Truncate(m.cfg.Interval.Duration)
+	if !st.Slot.Before(slot) {
+		return false // read this slot already
+	}
+	if st.Tried.Before(slot) { // first try in this slot
+		return now.Sub(slot) < lateRead
+	}
+	return st.Tries < 2 && now.Sub(st.Tried) >= retryAfter
+}
+
+// tick runs every minute and reads the store when a slot is due.
+func (m *Module) tick(ctx context.Context) error {
+	if !m.due(m.now()) {
+		return nil
+	}
+	return m.run(ctx)
+}
+
 // run is one read: fetch, compare, save, send.
 func (m *Module) run(ctx context.Context) error {
-	items, err := m.store.fetch(ctx)
+	items, err := m.store.fetch(ctx, categories)
 	if ctx.Err() != nil {
 		return nil // shutting down
 	}
 	now := m.now()
+	slot := now.Truncate(m.cfg.Interval.Duration)
 	m.mu.Lock()
-	first := len(m.st.Ships) == 0
+	if m.st.Tried.Before(slot) {
+		m.st.Tries = 0
+	}
+	m.st.Tried = now
+	m.st.Tries++
 	var events []Event
+	var fresh []string
 	if err == nil {
-		events, err = m.st.observe(items, now)
+		events, fresh, err = m.st.observe(items, now)
 	}
 	if err != nil {
 		m.st.Fails++
 		m.st.LastErr = err.Error()
 	} else {
-		m.st.Fails, m.st.LastErr, m.st.LastOK = 0, "", now
-		for _, q := range m.messages(events, now) {
-			m.st.Outbox = append(m.st.Outbox, q)
-		}
-		if first {
-			n, _ := m.counts()
-			m.st.Outbox = append(m.st.Outbox, queued{At: now, Msg: message.Message{Icon: "👀",
-				Title: "开始关注 RSI 商店", After: fmt.Sprintf("：%d 个飞船商品在售，之后有变化会发到这里", n)}})
+		m.st.Fails, m.st.LastErr, m.st.LastOK, m.st.Slot = 0, "", now, slot
+		m.st.Outbox = append(m.st.Outbox, m.messages(events, now)...)
+		if msg, ok := m.welcome(fresh); ok {
+			m.st.Outbox = append(m.st.Outbox, queued{At: now, Msg: msg})
 		}
 	}
 	m.mu.Unlock()
@@ -199,8 +260,32 @@ func (m *Module) run(ctx context.Context) error {
 	return nil
 }
 
+// welcome announces categories read for the first time, if any of them
+// lists something. Call with mu held.
+func (m *Module) welcome(cats []string) (message.Message, bool) {
+	var parts []string
+	for _, key := range cats {
+		n := 0
+		for _, s := range m.st.Ships {
+			if s.Listed && s.Category == key {
+				n++
+			}
+		}
+		if c := categoryOf(key); n > 0 {
+			parts = append(parts, fmt.Sprintf("%s %s %d", c.icon, c.label, n))
+		}
+	}
+	if len(parts) == 0 {
+		return message.Message{}, false
+	}
+	return message.Message{Icon: "👀", Title: "开始关注 RSI 商店",
+		After: "：" + strings.Join(parts, " · ") + "，之后有变化会发到这里"}, true
+}
+
 // flush sends queued messages in order and keeps what Matrix did not take.
 func (m *Module) flush(ctx context.Context, now time.Time) {
+	m.sending.Lock()
+	defer m.sending.Unlock()
 	m.mu.Lock()
 	out := m.st.Outbox
 	m.mu.Unlock()
@@ -263,12 +348,21 @@ func (m *Module) Summary(context.Context) ([]string, error) {
 		return []string{"商店  还没读过"}, nil
 	}
 	listed, limited := m.counts()
-	line := fmt.Sprintf("商店  %d 个在售", listed)
-	if limited > 0 {
-		line += fmt.Sprintf("（限量 %d）", limited)
+	special, sale := 0, 0
+	for _, s := range m.st.Ships {
+		if !s.Listed {
+			continue
+		}
+		if s.ListPrice > s.Price {
+			sale++
+		}
+		if featured(s.Item) {
+			special++
+		}
 	}
+	line := fmt.Sprintf("商店  %d 个在售 · 特别版 %d · 打折 %d · 限量 %d", listed, special, sale, limited)
 	if !m.st.LastOK.IsZero() {
-		line += "，" + human.Duration(m.now().Sub(m.st.LastOK)) + "前读过"
+		line += " · " + human.Duration(m.now().Sub(m.st.LastOK)) + "前读过"
 	}
 	lines := []string{line}
 	if m.st.Fails > 0 {
@@ -295,11 +389,22 @@ func load(path string) (*state, error) {
 	if s.Ships == nil {
 		s.Ships = map[string]*Ship{}
 	}
+	if s.Since == nil {
+		s.Since = map[string]time.Time{}
+	}
 	for id, sh := range s.Ships {
 		if sh == nil {
 			return nil, errors.New("null ship " + id)
 		}
 		sh.ID = id
+		// v0.3.0 read ships only and had no categories: its listings are
+		// ships, and its first read was their baseline.
+		if sh.Category == "" {
+			sh.Category = "ship"
+			if t := s.Since["ship"]; t.IsZero() || sh.FirstSeen.Before(t) {
+				s.Since["ship"] = sh.FirstSeen
+			}
+		}
 	}
 	return s, nil
 }
@@ -344,6 +449,10 @@ var kindOrder = []Kind{KindNew, KindBack, KindRestock, KindPrice, KindLow, KindS
 
 var levelText = map[string]string{"high": "充足", "medium": "中等", "low": "偏少", "none": "无"}
 
+// pushed: the event is news to be notified of (new, back or restocked, in
+// a category that pushes).
+func pushed(e Event) bool { return kindText[e.Kind].push && categoryOf(e.Item.Category).push }
+
 // messages turns a read's events into queued messages.
 func (m *Module) messages(events []Event, now time.Time) []queued {
 	if len(events) == 0 {
@@ -355,7 +464,7 @@ func (m *Module) messages(events []Event, now time.Time) []queued {
 	}
 	out := make([]queued, 0, len(events))
 	for _, e := range events {
-		out = append(out, queued{At: now, Push: kindText[e.Kind].push, Msg: eventMessage(e, now)})
+		out = append(out, queued{At: now, Push: pushed(e), Msg: eventMessage(e, now)})
 	}
 	return out
 }
@@ -369,6 +478,9 @@ func eventMessage(e Event, now time.Time) message.Message {
 	k := kindText[e.Kind]
 	it := e.Item
 	m := message.Message{Icon: k.icon, Title: it.Name, After: " " + k.label}
+	if c := categoryOf(it.Category); c.key != "ship" {
+		m.After += " · " + c.icon + " " + c.label
+	}
 	var lines []string
 	switch e.Kind {
 	case KindPrice:
@@ -420,7 +532,7 @@ func facts(it Item, k Kind) string {
 }
 
 // lineup is one message for many changes, names grouped by kind. It pushes
-// when anything came in or came back.
+// when anything it would push alone is among them.
 func lineup(events []Event) (message.Message, bool) {
 	groups := map[Kind][]string{}
 	push := false
@@ -428,7 +540,7 @@ func lineup(events []Event) (message.Message, bool) {
 		if !slices.Contains(groups[e.Kind], e.Item.Name) {
 			groups[e.Kind] = append(groups[e.Kind], e.Item.Name)
 		}
-		push = push || kindText[e.Kind].push
+		push = push || pushed(e)
 	}
 	m := message.Message{Icon: "📋", Title: "商店大幅变动", After: fmt.Sprintf("（%d 项）", len(events))}
 	for _, k := range kindOrder {

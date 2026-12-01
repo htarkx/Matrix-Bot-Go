@@ -23,10 +23,12 @@ import (
 // fakeStore serves /graphql from a list of resources, pageSize per page.
 type fakeStore struct {
 	mu        sync.Mutex
-	resources []map[string]any
-	status    int    // non-200: answer that
-	errors    string // GraphQL error message
-	needToken bool   // refuse requests without x-rsi-token
+	resources []map[string]any            // ships (product 72)
+	others    map[string][]map[string]any // other products
+	status    int                         // non-200: answer that
+	errors    string                      // GraphQL error message
+	needToken bool                        // refuse requests without x-rsi-token
+	matrix    string                      // the Ship Matrix answer
 	requests  []string
 }
 
@@ -39,12 +41,16 @@ func (f *fakeStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "<html></html>")
 		return
 	}
-	if r.URL.Path != "/graphql" || r.Method != http.MethodPost {
-		http.NotFound(w, r)
-		return
-	}
 	if f.status != 0 {
 		w.WriteHeader(f.status)
+		return
+	}
+	if r.URL.Path == "/ship-matrix/index" && r.Method == http.MethodGet {
+		io.WriteString(w, f.matrix)
+		return
+	}
+	if r.URL.Path != "/graphql" || r.Method != http.MethodPost {
+		http.NotFound(w, r)
 		return
 	}
 	if f.errors != "" || (f.needToken && r.Header.Get("x-rsi-token") != "guest") {
@@ -65,15 +71,23 @@ func (f *fakeStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} `json:"variables"`
 	}
 	json.NewDecoder(r.Body).Decode(&body)
-	q := body[0].Variables.Query
-	if len(q.Skus.Products) != 1 || q.Skus.Products[0] != "72" {
-		http.Error(w, "bad products", 400)
-		return
+	var replies []any
+	for _, op := range body {
+		q := op.Variables.Query
+		if len(q.Skus.Products) != 1 {
+			http.Error(w, "bad products", 400)
+			return
+		}
+		res := f.others[q.Skus.Products[0]]
+		if q.Skus.Products[0] == "72" {
+			res = f.resources
+		}
+		from := min((q.Page-1)*q.Limit, len(res))
+		to := min(from+q.Limit, len(res))
+		replies = append(replies, map[string]any{"data": map[string]any{"store": map[string]any{
+			"listing": map[string]any{"resources": res[from:to], "totalCount": len(res)}}}})
 	}
-	from := min((q.Page-1)*q.Limit, len(f.resources))
-	to := min(from+q.Limit, len(f.resources))
-	json.NewEncoder(w).Encode([]any{map[string]any{"data": map[string]any{"store": map[string]any{
-		"listing": map[string]any{"resources": f.resources[from:to], "totalCount": len(f.resources)}}}}})
+	json.NewEncoder(w).Encode(replies)
 }
 
 func (f *fakeStore) set(res []map[string]any) {
@@ -167,7 +181,7 @@ func TestChanges(t *testing.T) {
 	h := newHarness(t, "")
 	res := ships(25)
 	h.store.set(res)
-	if got := titles(h.read()); got != "👀开始关注 RSI 商店：25 个飞船商品在售，之后有变化会发到这里" {
+	if got := titles(h.read()); got != "👀开始关注 RSI 商店：🚀 飞船 25，之后有变化会发到这里" {
 		t.Fatalf("baseline: %q", got)
 	}
 	if got := h.read(); len(got) != 0 {
@@ -319,7 +333,8 @@ func TestPaging(t *testing.T) {
 	h := newHarness(t, "")
 	h.store.set(ships(250))
 	h.read()
-	if n, _ := h.m.counts(); n != 250 || len(h.store.requests) != 3 {
+	// One request for every category's first page, one for the rest.
+	if n, _ := h.m.counts(); n != 250 || len(h.store.requests) != 2 {
 		t.Errorf("listed %d in %d requests", n, len(h.store.requests))
 	}
 }
@@ -385,7 +400,7 @@ func TestConfig(t *testing.T) {
 		t.Error("unknown field accepted")
 	}
 	m, err := New(env, nil)
-	if err != nil || m.Jobs()[0].Every != 5*time.Minute {
+	if err != nil || m.(*Module).cfg.Interval.Duration != 30*time.Minute {
 		t.Errorf("defaults: %v", err)
 	}
 }
